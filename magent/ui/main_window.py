@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from PySide6.QtCore import (
     QAbstractTableModel, QModelIndex, Qt, QTimer, QUrl, Signal,
 )
-from PySide6.QtGui import QColor, QDesktopServices, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
@@ -42,6 +42,7 @@ COLS = ["名称", "大小", "热度", "来源", "发现时间", "infohash"]
 # 导致「来源/时间/infohash」整体错位。改动时两边一起改，测试锁死。
 EXPORT_COLS = ["名称", "大小(字节)", "类型", "来源", "做种数", "发现时间",
                "infohash", "磁力链接"]
+FAV_KEY = "__fav__"     # 源下拉框里的「收藏夹」
 CRAWL_INTERVAL_MS = 2000
 SRC_COOLDOWN_SEC = 300  # 连续失败源暂停参与的冷却时长
 SRC_HARD_GRACE = 10.0   # 单源硬超时 = web_timeout + 该值（多镜像轮询的兜底）
@@ -54,6 +55,7 @@ class TorrentModel(QAbstractTableModel):
         super().__init__()
         self.rows = []
         self.visited: set = set()   # 已点击（复制过磁力）的 infohash
+        self.favs: set = set()      # 已收藏的 infohash（名称前显示 ★）
 
     def update_rows(self, rows):
         self.beginResetModel()
@@ -103,6 +105,8 @@ class TorrentModel(QAbstractTableModel):
         if role == Qt.DisplayRole:
             if col == 0:
                 name = r["name"] or "（未知名称）"
+                if r.get("infohash") in self.favs:
+                    name = "★ " + name
                 if r.get("infohash") in self.visited:
                     return "✓ " + name
                 return name
@@ -233,6 +237,7 @@ class MainWindow(QMainWindow):
         self.storage = Storage(config.DB_PATH)
         self.model = TorrentModel()
         self.model.visited = self.storage.visited_set()
+        self.model.favs = self.storage.favorite_set()
         self._pipeline: Pipeline | None = None
         set_network_proxy(self.cfg.get("proxy", ""))
         sources.RUNTIME["headless"] = bool(self.cfg.get("use_headless"))
@@ -299,6 +304,7 @@ class MainWindow(QMainWindow):
         self.source_box = QComboBox()
         self.source_box.addItem("🌐 全部源", sources.ALL)
         self.source_box.addItem("💻 本地索引", sources.LOCAL)
+        self.source_box.addItem("⭐ 收藏夹", FAV_KEY)
         for s in sources.SOURCES:
             self.source_box.addItem(f"🔗 {s.name}", s.id)
         self.type_box = QComboBox()
@@ -307,7 +313,8 @@ class MainWindow(QMainWindow):
             self.type_box.addItem({"video": "视频", "audio": "音频", "doc": "文档",
                                    "software": "软件", "archive": "压缩包"}[t], t)
         self.order_box = QComboBox()
-        for label, key in (("最新发现", "time"), ("体积最大", "size"), ("名称", "name")):
+        for label, key in (("最新发现", "time"), ("热度最高", "seeders"),
+                           ("体积最大", "size"), ("名称", "name")):
             self.order_box.addItem(label, key)
         self.order_box.currentIndexChanged.connect(self._on_reorder)
 
@@ -342,6 +349,11 @@ class MainWindow(QMainWindow):
         left = QWidget()
         lv = QVBoxLayout(left)
         lv.setContentsMargins(0, 0, 0, 0)
+        # 结果内筛选：在已搜到的结果里即时过滤（空格分隔=全部包含），不重新联网
+        self.filter_edit = QLineEdit(placeholderText="🔍 在结果中筛选（如 1080p 中字 -cam）… Ctrl+L")
+        self.filter_edit.setClearButtonEnabled(True)
+        self.filter_edit.textChanged.connect(lambda _: self._render_merged())
+        lv.addWidget(self.filter_edit)
         lv.addWidget(self.table)
         splitter.addWidget(left)
         splitter.addWidget(self._build_preview())
@@ -377,8 +389,24 @@ class MainWindow(QMainWindow):
         self.more_btn.clicked.connect(self.continue_search)
         setting = QPushButton("设置")
         setting.clicked.connect(self.open_settings)
-        for w in (self.crawl_btn, self.more_btn, self.show_all_btn, self.ultra_btn,
-                  ed2k_btn, javdb_btn, subs_btn, imp, exp, setting, self.theme_btn):
+        # 低频工具收进一个菜单，底栏只留高频操作，避免 11 个按钮挤成一排
+        tools_btn = QToolButton()
+        tools_btn.setText("🧰 工具")
+        tools_btn.setPopupMode(QToolButton.InstantPopup)
+        tools_menu = QMenu(tools_btn)
+        for label, fn in (("JavDB 番号搜索", self.open_javdb),
+                          ("🔗 eD2K 搜索", self.open_ed2k),
+                          ("字幕搜索（按选中片名）", self.open_subs),
+                          (None, None),
+                          ("导入磁力文件…", self.import_file),
+                          ("导出当前结果…  Ctrl+E", self.export_results)):
+            if label is None:
+                tools_menu.addSeparator()
+            else:
+                tools_menu.addAction(label).triggered.connect(lambda _=False, f=fn: f())
+        tools_btn.setMenu(tools_menu)
+        for w in (self.more_btn, self.show_all_btn, self.ultra_btn, tools_btn,
+                  self.crawl_btn, setting, self.theme_btn):
             bot.addWidget(w)
         bot.addStretch(1)
         root.addLayout(bot)
@@ -394,6 +422,7 @@ class MainWindow(QMainWindow):
 
         self.status = QLabel("就绪")
         self.statusBar().addWidget(self.status, 1)
+        self._install_shortcuts()
         self.crawl_status = QLabel("爬虫未运行")
         self.statusBar().addPermanentWidget(self.crawl_status)
 
@@ -411,12 +440,20 @@ class MainWindow(QMainWindow):
         self.prev_name.setWordWrap(True)
         self.prev_meta = QLabel("")
         self.prev_meta.setWordWrap(True)
-        btn = QPushButton("复制磁力链接")
+        btn = QPushButton("📋 复制磁力链接")
         btn.clicked.connect(self._copy_selected)
+        open_btn = QPushButton("⬇ 用下载工具打开")
+        open_btn.setObjectName("primaryBtn")
+        open_btn.setToolTip("交给系统默认的 BT 客户端（qBittorrent/迅雷等）直接下载  Enter")
+        open_btn.clicked.connect(self._open_selected)
+        fav_btn = QPushButton("☆ 收藏 / 取消")
+        fav_btn.clicked.connect(self._toggle_fav_selected)
         v.addWidget(self.prev_img)
         v.addWidget(self.prev_name)
         v.addWidget(self.prev_meta)
+        v.addWidget(open_btn)
         v.addWidget(btn)
+        v.addWidget(fav_btn)
         v.addStretch(1)
         return panel
 
@@ -483,6 +520,16 @@ class MainWindow(QMainWindow):
         key = self.source_box.currentData() or sources.ALL
         t = self.type_box.currentData()
         order = self.order_box.currentData() or "time"
+
+        if key == FAV_KEY:
+            for r in self.storage.favorites():
+                self._add_merged(dict(r))
+            self._pending = 0
+            self.more_btn.setEnabled(False)
+            self._ultra_active = False
+            self._render_merged()
+            self.status.setText(f"⭐ 收藏夹 共 {len(self._merged)} 条（可用上方筛选框过滤）")
+            return
 
         if key in (sources.ALL, sources.LOCAL):
             rows, _ = self.storage.search(q, types=[t] if t else None,
@@ -682,11 +729,26 @@ class MainWindow(QMainWindow):
         更新期间临时关闭表格排序：setSortingEnabled 下每次 reset 都会
         触发视图重排序并与 reset 嵌套，曾出现"模型有行、表格空白"。
         """
-        view = self._filtered_view(self._merged)[:self._result_limit]
+        view = self._text_filter(self._filtered_view(self._merged))[:self._result_limit]
         sorting = self.table.isSortingEnabled()
         self.table.setSortingEnabled(False)
         self.model.update_rows(view)
         self.table.setSortingEnabled(sorting)
+
+    def _text_filter(self, rows) -> list:
+        """结果内筛选：空格分隔=全部包含；前缀 - 表示排除。不区分大小写。"""
+        fe = getattr(self, "filter_edit", None)
+        text = fe.text().strip().lower() if fe else ""
+        if not text:
+            return rows
+        inc = [t for t in text.split() if not t.startswith("-")]
+        exc = [t[1:] for t in text.split() if t.startswith("-") and len(t) > 1]
+        out = []
+        for r in rows:
+            n = (r.get("name") or "").lower()
+            if all(t in n for t in inc) and not any(t in n for t in exc):
+                out.append(r)
+        return out
 
     def _ultra_continue(self) -> None:
         """Ultra 饱和搜索主循环：自动深翻分页源直到上限/饱和/轮次尽。"""
@@ -723,6 +785,9 @@ class MainWindow(QMainWindow):
             self._merged.sort(key=lambda r: r.get("total_size") or 0, reverse=True)
         elif order == "name":
             self._merged.sort(key=lambda r: (r.get("name") or "").lower())
+        elif order == "seeders":
+            self._merged.sort(key=lambda r: r.get("seeders") if r.get("seeders") is not None else -1,
+                              reverse=True)
         else:
             self._merged.sort(key=lambda r: r.get("discovered_at") or 0, reverse=True)
 
@@ -1018,6 +1083,7 @@ class MainWindow(QMainWindow):
         if not sel:
             return
         menu = QMenu(self)
+        a_open = menu.addAction("⬇ 用下载工具打开")
         a_copy = menu.addAction("复制磁力链接")
         a_name = menu.addAction("复制名称")
         menu.addSeparator()
@@ -1030,12 +1096,60 @@ class MainWindow(QMainWindow):
             names = "\n".join((r["name"] or "（未知名称）") for r in sel)
             QApplication.clipboard().setText(names)
             self.status.setText(f"已复制名称 ×{len(sel)}")
+        elif act == a_open:
+            self._open_selected()
         elif act == a_fav:
-            for r in sel:
-                self.storage.set_favorite(r["infohash"], True)
+            self._set_fav(sel, True)
         elif act == a_unfav:
-            for r in sel:
-                self.storage.set_favorite(r["infohash"], False)
+            self._set_fav(sel, False)
+
+    def _set_fav(self, sel, on: bool) -> None:
+        for r in sel:
+            # 网络结果可能尚未入库（入库失败时）：先补一次再收藏
+            self.storage.upsert_web([r])
+            self.storage.set_favorite(r["infohash"], on)
+            (self.model.favs.add if on else self.model.favs.discard)(r["infohash"])
+        self.model.beginResetModel()
+        self.model.endResetModel()
+        self.status.setText(("已收藏" if on else "已取消收藏") + f" ×{len(sel)}")
+
+    def _toggle_fav_selected(self) -> None:
+        sel = self._selected()
+        if not sel:
+            return
+        on = sel[0]["infohash"] not in self.model.favs
+        self._set_fav(sel, on)
+
+    def _open_selected(self) -> None:
+        """把磁力交给系统默认 BT 客户端（magnet: 协议关联）。"""
+        links = self._selected_links()
+        if not links:
+            return
+        failed = 0
+        for ln in links[:20]:   # 防误操作一次拉起上百个任务
+            if not QDesktopServices.openUrl(QUrl(ln)):
+                failed += 1
+        self._copy_selected()   # 同时复制 + 标记已访问
+        if failed:
+            self.status.setText("⚠ 未找到关联 magnet: 的下载工具，已改为复制到剪贴板")
+        else:
+            self.status.setText(f"已交给下载工具 {min(len(links), 20)} 条（同时已复制）")
+
+    def _install_shortcuts(self) -> None:
+        """常用快捷键：Ctrl+F 搜索框 / Ctrl+L 结果筛选 / Ctrl+C 复制 / Enter 下载 / Ctrl+D 收藏 / Esc 清筛选。"""
+        def sc(key, fn, widget=None):
+            s = QShortcut(QKeySequence(key), widget or self)
+            if widget is not None:
+                s.setContext(Qt.WidgetShortcut)
+            s.activated.connect(fn)
+        sc("Ctrl+F", lambda: (self.qedit.setFocus(), self.qedit.selectAll()))
+        sc("Ctrl+L", lambda: (self.filter_edit.setFocus(), self.filter_edit.selectAll()))
+        sc("Ctrl+D", self._toggle_fav_selected)
+        sc("Ctrl+E", self.export_results)
+        sc("Ctrl+C", self._copy_selected, self.table)
+        sc("Return", self._open_selected, self.table)
+        sc("Enter", self._open_selected, self.table)
+        sc("Escape", self.filter_edit.clear, self.filter_edit)
 
     def _selected_links(self) -> list[str]:
         """当前选中行对应的磁力链接（多选=多条，顺序与表格一致）。"""
@@ -1122,8 +1236,18 @@ class MainWindow(QMainWindow):
         if not path:
             return
         ok = bad = 0
-        with open(path, encoding="utf-8", errors="replace") as f:
-            for line in f:
+        raw = open(path, "rb").read()
+        text = None
+        for enc in ("utf-8-sig", "gbk"):   # 国内常见 GBK 清单不再乱码
+            try:
+                text = raw.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if text is None:
+            text = raw.decode("utf-8", errors="replace")
+        if True:
+            for line in text.splitlines():
                 m = magnet.parse(line.strip())
                 if m and m["infohash"]:
                     self.storage.upsert_magnet(m["infohash"], m["dn"], m["xl"])

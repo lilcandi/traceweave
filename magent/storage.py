@@ -358,6 +358,17 @@ class Storage:
         favs = c.execute("SELECT COUNT(*) n FROM favorite").fetchone()["n"]
         return {"total": total, "named": named, "favorites": favs}
 
+    def favorite_set(self) -> set:
+        """全部已收藏的 infohash（用于结果表 ★ 标记）。"""
+        return {r[0] for r in self._conn().execute(
+            "SELECT t.infohash FROM favorite f JOIN torrent t ON t.id = f.torrent_id")}
+
+    def favorites(self, limit: int = 5000):
+        """收藏夹：按收藏时间倒序。"""
+        return self._conn().execute(
+            "SELECT t.* FROM favorite f JOIN torrent t ON t.id = f.torrent_id"
+            " ORDER BY f.ts DESC LIMIT ?", (limit,)).fetchall()
+
 
 def _ext_of(name: str) -> str:
     m = _EXT_RE.search(name or "")
