@@ -1,0 +1,17 @@
+data/
+__pycache__/
+*.pyc
+build/
+dist/
+*.egg-info/
+
+# 测试与运行临时产物
+.pytest_cache/
+.pytest_tmp/
+pytest-of-*/
+out/
+.v2c/
+
+# 构建日志 / 侦察留档（未纳入版本库）
+*.log
+tmp_*.html

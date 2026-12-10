@@ -1,0 +1,379 @@
+"""SQLite/FTS5 存储层：每线程独立连接（WAL），DB 即任务队列。"""
+from __future__ import annotations
+
+import re
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+_EXT_RE = re.compile(r"\.([A-Za-z0-9]{1,8})$")
+MAX_FILE_ROWS = 1000  # 每个种子最多入库的文件行数
+
+TYPE_FILTERS = {
+    "video": ("mp4", "mkv", "avi", "rmvb", "wmv", "flv", "mov", "ts", "m2ts", "iso", "mpg", "webm"),
+    "audio": ("mp3", "flac", "ape", "wav", "aac", "ogg", "m4a", "wma"),
+    "doc": ("pdf", "epub", "mobi", "doc", "docx", "txt", "azw3", "djvu", "chm"),
+    "software": ("exe", "msi", "apk", "dmg", "pkg", "deb", "rpm", "appimage"),
+    "archive": ("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "iso"),
+}
+
+_SCHEMA_BASE = """
+CREATE TABLE IF NOT EXISTS torrent(
+    id INTEGER PRIMARY KEY,
+    infohash TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL DEFAULT '',
+    total_size INTEGER NOT NULL DEFAULT 0,
+    file_count INTEGER NOT NULL DEFAULT 0,
+    ext TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'dht',
+    seeders INTEGER,
+    added INTEGER,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    discovered_at INTEGER NOT NULL,
+    metadata_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_torrent_pending
+    ON torrent(metadata_at, attempts) WHERE metadata_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_torrent_disc ON torrent(discovered_at);
+CREATE INDEX IF NOT EXISTS idx_torrent_ext ON torrent(ext);
+CREATE TABLE IF NOT EXISTS file(
+    id INTEGER PRIMARY KEY,
+    torrent_id INTEGER NOT NULL REFERENCES torrent(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    size INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_file_torrent ON file(torrent_id);
+CREATE TABLE IF NOT EXISTS search_history(
+    query TEXT PRIMARY KEY, ts INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS favorite(
+    torrent_id INTEGER PRIMARY KEY REFERENCES torrent(id) ON DELETE CASCADE,
+    ts INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS visited(
+    infohash TEXT PRIMARY KEY,
+    ts INTEGER NOT NULL);
+"""
+
+
+class Storage:
+    """线程安全的本地存储；数据库同时充当元数据抓取的任务队列。"""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._local = threading.local()
+        self.fts_mode = self._detect_fts_mode()
+        self._init_schema()
+
+    # ---------- 连接管理 ----------
+
+    def _conn(self) -> sqlite3.Connection:
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = sqlite3.connect(self.path, timeout=5)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            self._local.conn = conn
+        return conn
+
+    def _detect_fts_mode(self) -> str | None:
+        conn = sqlite3.connect(":memory:")
+        for mode in ("trigram", "unicode61"):
+            try:
+                conn.execute(
+                    f"CREATE VIRTUAL TABLE t USING fts5(x, tokenize='{mode}')"
+                )
+                return mode
+            except sqlite3.OperationalError:
+                continue
+        return None
+
+    @staticmethod
+    def _migrate(c: sqlite3.Connection) -> None:
+        """老库补列（seeders/added 是后加的字段），保证升级不丢历史数据。"""
+        cols = {row[1] for row in c.execute("PRAGMA table_info(torrent)")}
+        for name, decl in (("seeders", "INTEGER"), ("added", "INTEGER")):
+            if name not in cols:
+                c.execute(f"ALTER TABLE torrent ADD COLUMN {name} {decl}")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_torrent_seeders ON torrent(seeders)")
+        c.commit()
+
+    def _init_schema(self) -> None:
+        c = self._conn()
+        c.executescript(_SCHEMA_BASE)
+        self._migrate(c)
+        if self.fts_mode:
+            c.executescript(
+                f"""
+                CREATE VIRTUAL TABLE IF NOT EXISTS torrent_fts
+                    USING fts5(name, content='torrent', content_rowid='id',
+                               tokenize='{self.fts_mode}');
+                CREATE TRIGGER IF NOT EXISTS torrent_fts_ai AFTER INSERT ON torrent BEGIN
+                    INSERT INTO torrent_fts(rowid, name) VALUES (new.id, new.name); END;
+                CREATE TRIGGER IF NOT EXISTS torrent_fts_au AFTER UPDATE OF name ON torrent BEGIN
+                    INSERT INTO torrent_fts(torrent_fts, rowid, name)
+                        VALUES ('delete', old.id, old.name);
+                    INSERT INTO torrent_fts(rowid, name) VALUES (new.id, new.name); END;
+                CREATE TRIGGER IF NOT EXISTS torrent_fts_ad AFTER DELETE ON torrent BEGIN
+                    INSERT INTO torrent_fts(torrent_fts, rowid, name)
+                        VALUES ('delete', old.id, old.name); END;
+                """
+            )
+        c.commit()
+
+    # ---------- 写入 ----------
+
+    def upsert_dht(self, infohashes: list[str]) -> int:
+        """爬虫发现的 infohash 批量入库（INSERT OR IGNORE 去重）。返回新增行数。"""
+        if not infohashes:
+            return 0
+        now = int(time.time())
+        c = self._conn()
+        cur = c.executemany(
+            "INSERT OR IGNORE INTO torrent(infohash, source, discovered_at)"
+            " VALUES(?, 'dht', ?)",
+            [(ih, now) for ih in infohashes],
+        )
+        c.commit()
+        # rowcount 基于 sqlite3_changes，不含 FTS 触发器副作用
+        return cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+
+    def upsert_magnet(self, infohash: str, dn: str | None, xl: int | None) -> bool:
+        """手工导入磁力链接；dn 作为无元数据时的显示名兜底。返回是否新增。"""
+        c = self._conn()
+        now = int(time.time())
+        ins = c.execute(
+            "INSERT OR IGNORE INTO torrent(infohash, source, discovered_at)"
+            " VALUES(?, 'manual', ?)",
+            (infohash, now),
+        )
+        inserted = ins.rowcount == 1
+        if dn or xl:
+            c.execute(
+                "UPDATE torrent SET"
+                " name = CASE WHEN name = '' THEN COALESCE(?, name) ELSE name END,"
+                " total_size = CASE WHEN total_size = 0 THEN COALESCE(?, total_size)"
+                " ELSE total_size END"
+                " WHERE infohash = ?",
+                (dn or "", xl or 0, infohash),
+            )
+        c.commit()
+        return inserted
+
+    def save_metadata(self, infohash: str, name: str, total_size: int, files: list) -> None:
+        """元数据抓取成功：写名称/大小/文件清单。行不存在时先建行（容忍竞态）。"""
+        c = self._conn()
+        now = int(time.time())
+        c.execute(
+            "INSERT OR IGNORE INTO torrent(infohash, source, discovered_at)"
+            " VALUES(?, 'dht', ?)",
+            (infohash, now),
+        )
+        c.execute(
+            "UPDATE torrent SET name=?, total_size=?, file_count=?, ext=?, metadata_at=?"
+            " WHERE infohash=?",
+            (name, total_size, len(files), _ext_of(name), now, infohash),
+        )
+        row = c.execute(
+            "SELECT id FROM torrent WHERE infohash=?", (infohash,)
+        ).fetchone()
+        if row and files:
+            c.execute("DELETE FROM file WHERE torrent_id=?", (row["id"],))
+            c.executemany(
+                "INSERT INTO file(torrent_id, path, size) VALUES(?,?,?)",
+                [(row["id"], p, s) for p, s in files[:MAX_FILE_ROWS]],
+            )
+        c.commit()
+
+    def upsert_web(self, results: list) -> None:
+        """网络搜索源结果入库：有名称即视为已完成 enrich，不再进元数据抓取队列。"""
+        c = self._conn()
+        now = int(time.time())
+        for r in results:
+            ih = r.get("infohash") or ""
+            if len(ih) != 40:
+                continue
+            name = (r.get("name") or "").strip()
+            size = int(r.get("total_size") or 0)
+            src = r.get("source") or "web"
+            seeders = r.get("seeders")
+            added = r.get("added")
+            c.execute(
+                "INSERT OR IGNORE INTO torrent(infohash, source, discovered_at)"
+                " VALUES(?, ?, ?)",
+                (ih, src, added or now),
+            )
+            c.execute(
+                "UPDATE torrent SET"
+                " name = CASE WHEN name = '' THEN ? ELSE name END,"
+                " total_size = CASE WHEN total_size = 0 THEN ? ELSE total_size END,"
+                " ext = CASE WHEN ext = '' THEN ? ELSE ext END,"
+                " seeders = COALESCE(?, seeders),"   # 新数据优先，缺失时保留旧值
+                " added = COALESCE(?, added),"
+                " metadata_at = COALESCE(metadata_at, ?)"
+                " WHERE infohash = ?",
+                (name, size, _ext_of(name), seeders, added,
+                 now if name else None, ih),
+            )
+        c.commit()
+
+    def bump_attempts(self, infohash: str) -> None:
+        c = self._conn()
+        c.execute("UPDATE torrent SET attempts = attempts + 1 WHERE infohash=?", (infohash,))
+        c.commit()
+
+    # ---------- 队列与查询 ----------
+
+    def pending(self, limit: int, max_attempts: int, exclude: set) -> list[str]:
+        """待抓取元数据的 infohash；exclude 为本 worker 在途集合。"""
+        c = self._conn()
+        rows = c.execute(
+            "SELECT infohash FROM torrent"
+            " WHERE metadata_at IS NULL AND attempts < ?"
+            " ORDER BY attempts, RANDOM() LIMIT ?",
+            (max_attempts, limit + len(exclude)),
+        ).fetchall()
+        out = [r["infohash"] for r in rows if r["infohash"] not in exclude]
+        return out[:limit]
+
+    def search(
+        self,
+        query: str = "",
+        types: list[str] | None = None,
+        min_size: int = 0,
+        order: str = "time",
+        limit: int = 200,
+        offset: int = 0,
+    ):
+        """关键词/类型/大小过滤搜索。order: time|size|name|rank"""
+        exts = _exts_for(types)
+        where, params = ["1=1"], []
+        join = ""
+        tokens = re.findall(r"\S+", query.strip()) if query else []
+        # trigram 索引匹配不了 <3 字的词元（实测 2 字查询恒 0 命中），
+        # 长词元走 FTS、短词元拆出来走 LIKE，避免混合查询被拖成 0 结果；
+        # unicode61 模式保持原逻辑（整句长度 ≥3 才进 FTS）
+        fts_tokens: list[str] = []
+        if self.fts_mode == "trigram":
+            fts_tokens = [t for t in tokens if len(t) >= 3]
+        elif self.fts_mode and len(query.strip()) >= 3:
+            fts_tokens = tokens
+        short_tokens = [t for t in tokens if len(t) < 3] \
+            if self.fts_mode == "trigram" else []
+        use_fts = bool(fts_tokens)
+
+        if query:
+            if use_fts:
+                join = " JOIN torrent_fts f ON f.rowid = t.id"
+                where.append("torrent_fts MATCH ?")
+                params.append(_fts_expr(" ".join(fts_tokens)))
+            for t in short_tokens:  # AND 语义：每个短词元都必须是名称子串
+                where.append("t.name LIKE ?")
+                params.append(f"%{t}%")
+            if not use_fts and not short_tokens:
+                where.append("t.name LIKE ?")
+                params.append(f"%{query.strip()}%")
+        if exts:
+            where.append(f"t.ext IN ({','.join('?' * len(exts))})")
+            params.extend(exts)
+        if min_size > 0:
+            where.append("t.total_size >= ?")
+            params.append(min_size)
+
+        order_sql = {
+            "size": "t.total_size DESC",
+            "name": "t.name COLLATE NOCASE ASC",
+            "seeders": "COALESCE(t.seeders, -1) DESC",   # 热度（无数据排最后）
+            "added": "COALESCE(t.added, t.discovered_at) DESC",
+            "rank": "rank" if use_fts else "t.discovered_at DESC",
+            "time": "t.discovered_at DESC",
+        }.get(order, "t.discovered_at DESC")
+
+        sql = (
+            f"SELECT t.*{' , rank' if use_fts else ''} FROM torrent t{join}"
+            f" WHERE {' AND '.join(where)} ORDER BY {order_sql} LIMIT ? OFFSET ?"
+        )
+        c = self._conn()
+        rows = c.execute(sql, (*params, limit, offset)).fetchall()
+
+        count_sql = f"SELECT COUNT(*) n FROM torrent t{join} WHERE {' AND '.join(where)}"
+        total = c.execute(count_sql, params).fetchone()["n"]
+        return rows, total
+
+    # ---------- 收藏 / 历史 / 统计 ----------
+
+    def add_history(self, query: str) -> None:
+        if query.strip():
+            self._conn().execute(
+                "INSERT INTO search_history(query, ts) VALUES(?,?)"
+                " ON CONFLICT(query) DO UPDATE SET ts=excluded.ts",
+                (query.strip(), int(time.time())),
+            )
+            self._conn().commit()
+
+    def clear_history(self) -> None:
+        c = self._conn()
+        c.execute("DELETE FROM search_history")
+        c.commit()
+
+    def get_history(self, limit: int = 30):
+        return self._conn().execute(
+            "SELECT query, ts FROM search_history ORDER BY ts DESC LIMIT ?", (limit,)
+        ).fetchall()
+
+    # ---------- 已点击（看过）的结果 ----------
+
+    def mark_visited(self, infohash: str) -> None:
+        if not infohash:
+            return
+        c = self._conn()
+        c.execute("INSERT OR REPLACE INTO visited(infohash, ts) VALUES(?, ?)",
+                  (infohash, int(time.time())))
+        c.commit()
+
+    def visited_set(self) -> set:
+        """全部已点击的 infohash 集合（跨重启保留）。"""
+        return {r[0] for r in self._conn().execute("SELECT infohash FROM visited")}
+
+
+    def set_favorite(self, infohash: str, on: bool) -> None:
+        c = self._conn()
+        row = c.execute("SELECT id FROM torrent WHERE infohash=?", (infohash,)).fetchone()
+        if row:
+            if on:
+                c.execute("INSERT OR IGNORE INTO favorite(torrent_id, ts) VALUES(?,?)",
+                          (row["id"], int(time.time())))
+            else:
+                c.execute("DELETE FROM favorite WHERE torrent_id=?", (row["id"],))
+            c.commit()
+
+    def counts(self) -> dict:
+        c = self._conn()
+        total = c.execute("SELECT COUNT(*) n FROM torrent").fetchone()["n"]
+        named = c.execute(
+            "SELECT COUNT(*) n FROM torrent WHERE name != ''"
+        ).fetchone()["n"]
+        favs = c.execute("SELECT COUNT(*) n FROM favorite").fetchone()["n"]
+        return {"total": total, "named": named, "favorites": favs}
+
+
+def _ext_of(name: str) -> str:
+    m = _EXT_RE.search(name or "")
+    return m.group(1).lower() if m else ""
+
+
+def _exts_for(types: list[str] | None) -> list[str]:
+    if not types:
+        return []
+    out = []
+    for t in types:
+        out.extend(TYPE_FILTERS.get(t, ()))
+    return out
+
+
+def _fts_expr(query: str) -> str:
+    """构造 FTS5 查询：词组加引号 + 前缀通配，杜绝注入语法。"""
+    words = re.findall(r"\S+", query.strip())
+    return " ".join(f'"{w.replace(chr(34), "")}"*' for w in words)

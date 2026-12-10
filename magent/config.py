@@ -1,0 +1,62 @@
+"""全局配置：内置默认值 + 用户覆盖（数据目录下 config.json）。"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+if getattr(sys, "frozen", False):
+    # PyInstaller 打包后：数据放 %LOCALAPPDATA%\magent，安装目录/Program Files 也可写
+    ROOT = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "magent"
+    DATA_DIR = ROOT
+else:
+    ROOT = Path(__file__).resolve().parent.parent
+    DATA_DIR = ROOT / "data"
+
+DB_PATH = DATA_DIR / "magnet.db"
+CONFIG_PATH = DATA_DIR / "config.json"
+STATS_PATH = DATA_DIR / "stats.json"
+META_TMP_DIR = DATA_DIR / "meta_tmp"
+ASSETS_DIR = Path(__file__).resolve().parent / "assets"
+
+DEFAULTS = {
+    "dht_port": 0,           # 0 = 随机可用端口
+    "out_pps": 150,          # 主动爬取发包速率上限（包/秒）
+    "routing_limit": 4096,   # 路由表容量
+    "meta_concurrency": 24,  # 并发抓取元数据的种子数
+    "meta_timeout": 90,      # 单个元数据抓取超时（秒）
+    "meta_attempts": 2,      # 元数据抓取失败重试上限
+    "id_rotate_sec": 240,    # node ID 轮换周期（秒），0=关闭；采样不同键空间区域
+    "web_timeout": 12,       # 网络搜索源单源超时（秒）
+    "web_sources": {},       # 搜索源启停覆盖：{源id: True/False}
+    "use_headless": True,   # 无头浏览器模式：绕过 JS 挑战型源站（需 playwright）
+    "dark_theme": True,      # 黑白女仆暗色主题
+    "proxy": "",             # 网络代理（如 http://127.0.0.1:7890），留空=直连
+    "health_check_on_startup": True,  # 启动时自动检测源连通性（底部状态栏）
+}
+
+
+def ensure_dirs() -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    META_TMP_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def load() -> dict:
+    ensure_dirs()
+    cfg = dict(DEFAULTS)
+    if CONFIG_PATH.exists():
+        try:
+            user = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            if isinstance(user, dict):
+                cfg.update({k: v for k, v in user.items() if k in DEFAULTS})
+        except (ValueError, OSError):
+            pass  # 配置损坏时回退默认值
+    return cfg
+
+
+def save(cfg: dict) -> None:
+    ensure_dirs()
+    CONFIG_PATH.write_text(
+        json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8"
+    )

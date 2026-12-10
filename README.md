@@ -1,0 +1,191 @@
+# MagnetSearch —— 本地磁力链接搜索引擎
+
+> 只索引 DHT 网络中的磁力链接元数据（infohash / 文件名 / 大小），**不含任何下载功能**。
+> 所有数据存储于本地 SQLite，无遥测、无账号、无第三方 API。
+
+## 功能
+
+- **DHT 混合爬取**：被动嗅探网络中的 get_peers/announce_peer 流量 + 主动路由表广度爬取，默认限速 150 包/秒
+- **元数据自动抓取**：通过 BEP-9 ut_metadata 向 peer 获取真实文件名与文件清单（`upload_mode`，不下载内容）
+- **本地全文搜索**：SQLite FTS5（trigram 分词），支持中文子串、类型过滤（视频/音频/文档/软件/压缩包）、大小过滤与多维排序
+- **结果管理**：收藏、搜索历史、一键复制磁力链接、导出 CSV/JSON、批量导入磁力文件
+- **eD2K 网络搜索**：直连 eDonkey 服务器网络检索 ed2k:// 链接（无需代理），支持大小范围过滤与数量选择，一键复制到 eMule/迅雷/115
+- **桌面 UI**（PySide6）与 CLI 双入口
+
+## 快速开始
+
+依赖：Windows 10/11，Python 3.10–3.12（libtorrent wheel 覆盖范围）。
+
+```powershell
+# 1. 安装依赖（本机已装 Python 3.12 于 %LOCALAPPDATA%\Programs\Python\Python312）
+python -m pip install -r requirements.txt
+
+# 2. 启动桌面界面
+python -m magent.ui
+
+# 3. 或使用 CLI：后台爬 1 小时
+python -m magent crawl --duration 3600
+
+# 4. 搜索本地索引
+python -m magent search "星际穿越" --type video
+python -m magent search "" --order size --limit 20
+
+# 5. 批量导入磁力链接（文本文件每行一条）
+python -m magent import magnets.txt
+
+# 6. 导出
+python -m magent export --out results.csv --query "ubuntu" --format csv
+```
+
+界面使用：点「启动爬虫」→ 等待状态栏出现"已发现 N / 元数据成功 M"→ 在搜索框查询。
+
+## 项目结构
+
+```
+magent/
+├── bencode.py      # Bencode 编解码（BEP-3，自研零依赖）
+├── magnet.py       # Magnet URI 解析/构造
+├── krpc.py         # KRPC 消息与 compact 节点编解码（BEP-5）
+├── dht/spider.py   # DHT 混合爬虫（asyncio UDP）
+├── metadata.py     # libtorrent 元数据抓取线程
+├── storage.py      # SQLite/FTS5 存储层（DB 即任务队列）
+├── pipeline.py     # 线程编排与统计写盘
+├── cli.py          # 命令行入口
+└── ui/             # PySide6 桌面界面
+tests/              # pytest 单元测试
+data/               # 运行时生成：magnet.db / config.json / stats.json
+```
+
+## 配置项（data/config.json）
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| dht_port | 0 | DHT 监听端口，0=随机 |
+| out_pps | 150 | 主动爬取发包速率上限（0–2000） |
+| routing_limit | 4096 | 路由表容量 |
+| meta_concurrency | 24 | 元数据并发抓取数 |
+| meta_timeout | 90 | 单个元数据超时（秒） |
+| meta_attempts | 2 | 失败重试上限 |
+| id_rotate_sec | 240 | DHT node ID 轮换周期（秒），0=关闭。轮换可采样不同键空间区域，提升嗅探覆盖面 |
+
+## 常见问题
+
+- **元数据一直抓不到？** 冷门 infohash 可能无活跃 peer。失败 2 次后自动放弃；可调高 `meta_concurrency`。未安装 libtorrent 时自动进入"仅嗅探"模式（只存 infohash 和 dn）。
+- **搜索没有中文结果？** 索引需先跑一段时间积累数据；中文依赖 trigram 分词（SQLite ≥3.34，标准安装均满足）。
+- **想更快/更省流量？** 调整 `out_pps`；设为 0 即纯被动嗅探。
+
+## 搜索源（多站聚合）
+
+右上角下拉框选择搜索范围：**🌐 全部源**（并发聚合）/ **💻 本地索引**（DHT 爬虫积累的本地库）/ 单个指定源。结果按 infohash 去重合并，网络源结果自动入库（有名称即跳过元数据抓取，避免刷爆队列），后续在本地源也能复搜到。
+
+内置源（`magent/sources/`，均为"只读搜索"适配器）：
+
+| 源 | 类型 | 说明 |
+|---|---|---|
+| 海盗湾 (apibay) | JSON API | 稳定可用；无匹配时会退化返回最新列表，适配器已做相关性过滤；中文片名经翻译桥转英文检索 |
+| 无极磁链 (0cili) | 服务端表格渲染 | **中文内容命中好**；0cili.org/0cili.com/cili.uk/wuji.me 四镜像轮换，两段式（列表→并发抓详情页取磁力） |
+| 黑马磁力 (heimabo) | 服务端表格渲染 | **磁力库很齐全**，直连可用；自建 JS 挑战已逆向破解（纯 HTTP 通关，无需浏览器）；两段式（列表→串行抓详情页取哈希，同会话限流严格） |
+| Solid Torrents | JSON API | 独立索引站；`.to`/`.net` 双镜像轮换（直连被墙，需代理） |
+| Knaben | JSON API（POST） | 元搜索聚合站，覆盖面广；API 在 api.knaben.eu（直连被墙，需代理） |
+| YTS 电影 | JSON API | 电影资源专精，做种数普遍高；多镜像轮换；中文查询自动转英文译名（与海盗湾同一翻译桥） |
+
+> **直连实测（2026-10）**：apibay / 0cili / heimabo / bitsearch 不挂代理即可用；nyaa / dmhy / solid / knaben(API) / yts 被墙需代理；btsow 站已死（默认关闭）；btmovi / heimacili 是 JS 挑战站，需开无头浏览器。挂代理后全部源可用。
+
+> **失败熔断**：某个源连续失败、或耗尽整个超时预算仍 0 结果（多半是死站/被墙），会自动冷却 5 分钟不再参与搜索——死站不再拖慢每次查询，恢复后自动重新加入。
+
+> **死代理自动降级**：设置里配置了代理但代理软件没开（如 Clash 已退出）时，全局搜索会自动降级为直连——直连可达的源照常出结果，而不是所有源集体失败；代理重新上线后自动切回。健康检查里的"代理探测"不受影响（如实反映代理状态）。
+
+> **已下架**（长期无法返回结果，适配器代码保留在 `rotating.py`/`btsow.py`，站点恢复时重新注册即可）：老王磁力、SkrBT（Cloudflare turnstile 盾 + WAF）、BTSOW（搜索依赖 JS 且接口对无头客户端有指纹要求）。
+> 已收录黑马磁力（heimabo.top，其自建「recaptcha v4」JS 挑战已按协议自动化通关）；磁力猫/磁力狗域名已失效。
+> 连通性会随网络环境变化——用「源健康检查」页面随时确认（含候选站点监控）。
+
+**继续搜索**：点底部「继续搜索」按钮，无极磁链会换**英文译名**再搜一轮（其索引含大量英文标题资源），增量结果自动去重合并入库；轮次用尽后按钮提示"没有更多结果了"。
+
+**中文查询增强**：无极磁链支持翻页抓满候选（每页 15 条）；海盗湾针对中文片名会**并行检索中文原词与英文译名**两条查询再合并去重（译名走 MyMemory 免费翻译桥，缓存于 `data/zh2en.json`），中文标题与英文标题资源都不漏。
+
+**网络代理**：设置 → 「网络代理」填入本地代理端口（如 Clash 的 `http://127.0.0.1:7890`），所有网络源请求与无头浏览器都会走该代理——被墙的源站（老王磁力/SkrBT/BTSOW/JavDB 等）在挂代理后即可直达。
+
+## eD2K 网络搜索（独立窗口）
+
+底部栏「🔗 eD2K」按钮 → 独立窗口，直连 **eDonkey 服务器网络**检索 ed2k:// 链接：
+
+- 协议级实现（登录 → 搜索树 → 多服务器并发聚合 → hash 去重按可用源排序），无任何第三方 API
+- 服务器列表取自 emule-security.org 维护的官方 server.met（缓存 1 小时），结果多服务器去重合并
+- **大小范围过滤**（如 ≥1GB 且 ≤4GB）直接下推给服务器筛选（协议数值节点），客户端双重校验；**结果数量**可选 100/300/500/1000
+- 选中结果 → 面板显示完整 ed2k 链接 → 一键复制（eMule / 迅雷 / 115 网盘均可直接使用）
+- 大结果包 zlib 压缩自动解压；单服务器失联自动跳过，不影响整体
+- 说明：ed2k 资源没有 BT infohash，不进本地磁力索引管线，结果即搜即用；eD2K 网络的中文资源量已远少于鼎盛时期（网页版 ed2k 搜索引擎已全灭，协议直连是仅存的可自动化途径）
+
+## JavDB 番号搜索（独立窗口）
+
+底部栏「JavDB」按钮 → 独立窗口：
+- 输入番号/关键词搜索 → 左侧结果列表（封面缩略图 + 番号 + 标题）
+- 点选任意结果 → 右侧详情面板：元信息 + **磁力列表**（名称/大小/日期/高清·字幕标签），每条一键复制完整磁力链接
+- 全部请求走设置里的网络代理（javdb.com 被墙，Clash/V2Ray 均可）；适配器见 `magent/javdb.py`
+
+## 界面主题
+
+**黑白双主题**：深色「黑丝」（近黑底白缎）/ 浅色「白丝」（白底黑缎），底部栏「🌙 深色 / ☀️ 浅色」按钮**一键即时切换**，无需重启；默认深色，设置里也可改。QSS 见 `magent/theme.py`。
+
+## 浏览器打开源网站
+
+底部栏「🌐 源网站」按钮 → 菜单列出全部合作站（无极磁链/海盗湾/黑马磁力/SkrBT/BTSOW/磁力蜘蛛/BT蚂蚁）。**若搜索框有关键词，会直接打开该站搜索结果页**（自动带上关键词）；应用内被 WAF/JS 门禁拦住的站点，用真实浏览器打开即可正常搜索。站点清单与搜索路由模板见 `magent/health.py` 的 `BROWSER_SITES`。
+
+## 缩略图预览
+
+- 界面右侧为**预览面板**：点选任意结果行 → 显示预览图 + 名称/大小/来源/做种数 + 一键复制磁力
+- 图源链 `magent/thumbs.py`（按精度排序）：
+  1. **whatslink.info** —— magnet.pics（磁力印象）背后的公开 API，**按 infohash 精准返回视频截图**（即"磁力印象方案"，无需 API Key）
+  2. **TVMaze** —— 按标题返回剧集海报
+- 图片缓存于 `data/thumbs/`（打包版 `%LOCALAPPDATA%\magent\thumbs`）；whatslink 未索引的资源回退占位卡
+- 扩展图源：往 `HASH_PROVIDERS` / `PROVIDERS` 列表追加函数即可
+
+## 无头浏览器模式（设置→无头浏览器）
+
+- 勾选后，老王磁力 / SkrBT / BTSOW 等 **JS 挑战型源站**改用 Playwright（Chromium 无头）真实渲染页面再解析
+- 懒加载设计：不开开关零开销；首次开启若缺内核，后台自动执行 `playwright install chromium`
+- 打包版已内置 playwright；内核存于 `%LOCALAPPDATA%\ms-playwright`，缺失时用 `MagnetSearch.exe --install-browser` 补装
+- 现实预期：对纯 JS 门禁站点有效；对 Cloudflare turnstile 盾（如老王磁力当前状态）无头 Chromium 仍可能被拦，属业界共同难题
+- 源码模式需先安装：`pip install playwright && playwright install chromium`
+
+## 源健康检查
+
+- 主界面「源健康检查」按钮（或 CLI `MagnetSearch-cli.exe health`）并发探测：
+  - **内置源**：✅ 可用 / ⚠ JS挑战 / ⚠ CF盾 / ⚠ 结构变更 / ❌ 不可达，附延迟
+  - **候选站点监控**：黑马磁力、磁力蜘蛛、BTSOW.icu、老王/SkrBT 镜像等非内置站存活状态（域名轮换频繁，此页可一眼看出谁换了域名）
+- 扩展海报源：往 `PROVIDERS` 列表追加函数即可（如 Bangumi/TMDB，网络可达时自动生效）
+
+**新增一个源**：在 `magent/sources/` 继承 `SearchSource`，实现 `search(query) -> list[SearchResult]`（约 40 行），在 `__init__.py` 的 `SOURCES` 注册即可，UI 下拉框与设置开关自动出现。
+
+**搜索源启停**：设置对话框按源勾选，写入 `web_sources` 配置。
+
+## 打包为 exe（M3）
+
+项目已支持 PyInstaller 打包（产物在 `dist/`，数据目录自动切换到 `%LOCALAPPDATA%\magent`）。**请直接从仓库里的 spec 文件构建**——spec 已固化 playwright 的收集/排除配置（UI 收集 `collect_all('playwright')`，CLI `excludes=['playwright']`，均有测试锁定）：
+
+```powershell
+python -m pip install pyinstaller
+python -m PyInstaller --noconfirm --clean MagnetSearch.spec
+python -m PyInstaller --noconfirm --clean MagnetSearch-cli.spec
+```
+
+> 若用命令行参数重新生成 spec，会覆盖掉 playwright 配置（UI 无头模式失效、CLI 白胖约 100MB）——生成后需手工补回：UI 加 `--collect-all playwright`，CLI 加 `--exclude-module playwright`，或直接还原仓库中的 spec。
+
+- `dist/MagnetSearch/MagnetSearch.exe` —— 图形界面主程序（onedir，双击启动）
+- `dist/MagnetSearch-cli/MagnetSearch-cli.exe` —— 命令行工具
+- `dist/MagnetSearch-portable.zip` —— 便携分发包（两个程序 + 使用说明）
+
+说明：UI 内嵌爬虫管线（线程方式），exe 内无 Python 解释器可调，`python -m` 子进程方案仅存在于源码模式。注意 onedir 版不可单独移动 exe，需整个文件夹一起分发；Windows Defender 对未签名 PyInstaller 程序偶有误报，属正常现象，代码签名证书为 M3 待办。
+
+## 合规声明
+
+本工具仅检索与展示公开 DHT 网络中的元数据索引，不提供、不加速、不代理任何内容文件的下载。请仅将本工具用于有版权许可或合法共享的资源检索，遵守所在地区法律法规；下载行为请使用独立 BT 客户端（如 qBittorrent）并自行承担合规责任。
+
+## 开发
+
+```powershell
+python -m pip install -r requirements-dev.txt
+python -m pytest tests/ -v
+```
+
+路线图见 [TECH_DESIGN.md](TECH_DESIGN.md)（M2：完整 UI/标签/垃圾过滤；M3：进程隔离、IPv6、打包安装程序）。
