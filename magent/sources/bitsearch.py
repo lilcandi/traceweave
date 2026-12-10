@@ -108,16 +108,12 @@ class BitsearchSource(SearchSource):
         q = query.strip()
         if not q:
             return []
-        for mirror in _MIRRORS:
-            params = {"q": q}
-            if page > 1:
-                params["page"] = str(page)
-            url = mirror + "/search?" + urllib.parse.urlencode(params)
-            try:
-                html_text = self._http_get(url, timeout)
-            except Exception:
-                continue
-            out = parse_cards(html_text)
-            if out:
-                return out
-        return []
+        from .base import race_mirrors
+        params = {"q": q}
+        if page > 1:
+            params["page"] = str(page)
+        qs = urllib.parse.urlencode(params)
+        return race_mirrors(
+            _MIRRORS,
+            lambda m: parse_cards(self._http_get(m + "/search?" + qs, timeout)),
+            timeout)

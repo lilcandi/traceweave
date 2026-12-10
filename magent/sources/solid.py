@@ -72,13 +72,9 @@ class SolidTorrentsSource(SearchSource):
         q = query.strip()
         if not q:
             return []
-        for mirror in _MIRRORS:
-            url = f"{mirror}/api/v1/search?" + urllib.parse.urlencode({"q": q})
-            try:
-                data = json.loads(self._http_get(url, timeout))
-            except (ValueError, OSError):
-                continue
-            rows = parse_rows(data)
-            if rows:
-                return rows
-        return []
+        from .base import race_mirrors
+        qs = urllib.parse.urlencode({"q": q})
+        return race_mirrors(
+            _MIRRORS,
+            lambda m: parse_rows(json.loads(self._http_get(f"{m}/api/v1/search?{qs}", timeout))),
+            timeout)

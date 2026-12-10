@@ -45,13 +45,16 @@ def test_search_uses_page_one_and_search_more_uses_next_page():
         seen.append(url)
         return FIXTURE.read_text(encoding="utf-8")
 
+    # 镜像并发竞速：每轮会同时请求全部镜像，按轮次分别校验
     with patch.object(s, "_http_get", side_effect=fake_get):
         s.search("wandering earth")
+        first = list(seen)
+        seen.clear()
         s.search_more("wandering earth", 2)
+        second = list(seen)
 
-    assert len(seen) == 2, seen
-    assert "page=" not in seen[0], f"首轮不该带 page: {seen[0]}"
-    assert "page=2" in seen[1], f"继续搜索未请求第 2 页: {seen[1]}"
+    assert first and all("page=" not in u for u in first), f"首轮不该带 page: {first}"
+    assert second and all("page=2" in u for u in second), f"继续搜索未请求第 2 页: {second}"
 
 
 def test_search_more_does_not_go_backwards():

@@ -256,3 +256,36 @@ class SearchSource:
                 # 调用方只需捕 (ValueError, OSError)
                 last_err = OSError(f"HTTP protocol error: {e}")
         raise last_err  # type: ignore[misc]
+
+
+def race_mirrors(mirrors, fetch, timeout: float):
+    """并发请求全部镜像，返回最先拿到的非空结果；全部失败/为空返回 []。
+
+    串行轮换时第一个镜像被墙就要白等一个完整 timeout（yts 3 镜像最坏 36s）。
+    fetch(mirror) -> list，抛异常视为该镜像失败。慢镜像线程不等待，自然结束。
+    """
+    import concurrent.futures as _cf
+    mirrors = list(mirrors)
+    if not mirrors:
+        return []
+    if len(mirrors) == 1:
+        try:
+            return fetch(mirrors[0]) or []
+        except Exception:
+            return []
+    ex = _cf.ThreadPoolExecutor(max_workers=len(mirrors), thread_name_prefix="mirror")
+    try:
+        futs = [ex.submit(fetch, m) for m in mirrors]
+        try:
+            for f in _cf.as_completed(futs, timeout=timeout + 2):
+                try:
+                    rows = f.result()
+                except Exception:
+                    continue
+                if rows:
+                    return rows
+        except _cf.TimeoutError:
+            pass
+        return []
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)

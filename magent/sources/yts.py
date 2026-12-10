@@ -97,14 +97,10 @@ class YtsSource(SearchSource):
             except Exception:
                 pass
         tokens = _TOKEN.findall(q.lower())
-        for mirror in _MIRRORS:
-            url = f"{mirror}/api/v2/list_movies.json?" + urllib.parse.urlencode(
-                {"query_term": q, "limit": 50, "sort_by": "seeds"})
-            try:
-                data = json.loads(self._http_get(url, timeout))
-            except (ValueError, OSError):
-                continue
-            rows = parse_movies(data, tokens)
-            if rows:
-                return rows
-        return []
+        from .base import race_mirrors
+        qs = urllib.parse.urlencode({"query_term": q, "limit": 50, "sort_by": "seeds"})
+        return race_mirrors(
+            _MIRRORS,
+            lambda m: parse_movies(
+                json.loads(self._http_get(f"{m}/api/v2/list_movies.json?{qs}", timeout)), tokens),
+            timeout)
