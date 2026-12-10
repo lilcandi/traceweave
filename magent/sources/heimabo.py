@@ -98,6 +98,9 @@ class HeimaSource(SearchSource):
     supports_more = True
     initial_pages = 1
     more_rounds = 9  # 站点每关键词共 10 页（每页 10 条），继续搜索可翻完全部深度
+    # 挑战+列表+串行抓 10 个详情页，实测单独搜一轮 17s；并发时会被拖得更久，
+    # 故给足硬超时预算（内部细节截止 30s + 列表/挑战开销）
+    search_budget = 45.0
 
     def __init__(self):
         super().__init__()

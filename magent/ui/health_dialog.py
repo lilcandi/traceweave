@@ -1,6 +1,7 @@
 """源健康检查对话框：并发探测内置源 + 候选站点，实时刷新表格。"""
 from __future__ import annotations
 
+import re
 from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import Qt, Signal
@@ -9,9 +10,12 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QVBoxLayout,
 )
 
-from .. import health, sources
+from .. import config, health, sources
 
 _COLS = ["源 / 站点", "状态", "延迟", "详情"]
+_STATE_LABEL = {health.STATE_OK: "✅ 直连可用",
+                health.STATE_PROXY: "⚠ 需代理",
+                health.STATE_FAIL: "❌ 不通"}
 
 
 class HealthDialog(QDialog):
@@ -26,8 +30,9 @@ class HealthDialog(QDialog):
         self.row_done.connect(self._on_row_done)
 
         v = QVBoxLayout(self)
-        tip = QLabel("并发探测所有搜索源与候选站点。被 WAF/JS 门禁拦住的站点，"
-                     "用主界面「🌐 源网站」按钮可在真实浏览器中打开搜索。")
+        tip = QLabel("并发探测所有搜索源与候选站点：先试直连，直连不通再试设置里的代理，"
+                     "据此区分「直连可用 / 需代理 / 不通」。\n"
+                     "被 WAF/JS 门禁拦住的站点，可在主界面底部源状态栏点色点，用真实浏览器打开。")
         tip.setWordWrap(True)
         v.addWidget(tip)
 
@@ -50,6 +55,7 @@ class HealthDialog(QDialog):
     def start(self) -> None:
         self._gen += 1
         gen = self._gen
+        self._proxy = config.load().get("proxy", "")   # 一次读取，避免每行重复读盘
         rows = [(s.name, "内置源", s) for s in sources.SOURCES]
         rows += [(name, "候选监控", None) for name, url in health.EXTRA_CANDIDATES]
         self.table.setRowCount(len(rows))
@@ -65,7 +71,10 @@ class HealthDialog(QDialog):
     def _probe_row(self, gen: int, row: int, src, name: str) -> None:
         try:
             if src is not None:
-                _, status, detail = src.probe()
+                # 三态判定与底部状态栏保持同一套逻辑（直连优先，失败再试代理）
+                state, detail = health.check_source(
+                    src, proxy=self._proxy, timeout=6.0)
+                status = _STATE_LABEL.get(state, state)
             else:
                 _, _, status, detail = health.probe_extra(
                     name, dict(health.EXTRA_CANDIDATES)[name])
@@ -79,7 +88,8 @@ class HealthDialog(QDialog):
         if row >= self.table.rowCount():
             return
         self.table.setItem(row, 1, QTableWidgetItem(status))
-        self.table.setItem(row, 2, QTableWidgetItem(detail.split("（")[0].split(" | ")[0]))
+        m = re.search(r"(\d+)\s*ms", detail)
+        self.table.setItem(row, 2, QTableWidgetItem(f"{m.group(1)}ms" if m else "—"))
         for col in range(4):
             it = self.table.item(row, col)
             if it:

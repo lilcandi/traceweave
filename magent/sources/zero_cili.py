@@ -72,6 +72,8 @@ class WujiSource(SearchSource):
     supports_more = True   # 支持"继续搜索"扩展轮
     initial_pages = 1      # 常规搜索消耗的"轮次"数
     more_rounds = 1        # 继续搜索可提供的扩展轮数
+    # 两段式：列表 + 最多 30 个详情页（12 线程）；镜像被墙时会逐个超时
+    search_budget = 35.0
 
     def search(self, query: str, timeout: float = 12.0) -> list:
         return self._search_from(query, timeout)

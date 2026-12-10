@@ -2,7 +2,9 @@
 
 > 本文档最初由上一个 agent 会话生成于 2026-09-12。
 > **2026-09-12 二次交接**：新会话完成了一次全量审查 + 修复，见 §10。
-> 先看 §10（本次改了什么）、§7（待办）、§2（环境路径）。
+> **2026-12-10 三次交接**：接手审查 + 缺陷修复 + 单源硬超时，见 §18（**最新状态看这里**）。
+> ⚠️ 项目已从 K: 盘迁到 **I:\vibecoding\magent**，§2 的旧路径已同步更新。
+> 先看 §18（本次改了什么）、§7（待办）、§2（环境路径）。
 
 ---
 
@@ -40,10 +42,10 @@ $PY = "C:\Users\candi\AppData\Local\Programs\Python\Python312\python.exe"
 PY="/c/Users/candi/AppData/Local/Programs/Python/Python312/python.exe"
 
 # 工作目录
-K:\vibecoding\magent
+I:\vibecoding\magent
 
 # 运行
-$PY -m pytest tests/ -q          # 测试 70 个，全离线，~0.9s
+$PY -m pytest tests/ -q          # 测试 162 个，全离线，~5s
 $PY -m magent.ui                 # 源码模式 UI
 $PY -m magent crawl --duration 60
 $PY -m magent health             # 源健康检查 CLI
@@ -51,7 +53,7 @@ $PY -m magent health             # 源健康检查 CLI
 
 - **已装依赖**：libtorrent 2.1.1、PySide6-Essentials 6.11、playwright（Chromium 内核已 install）、curl_cffi、pillow、pyinstaller 6.22、pytest
 - **用户机器上的 Clash 代理端口：`127.0.0.1:7897`**（Clash Verge 新默认，不是 7890）——开发测试时用 `set_proxy("http://127.0.0.1:7897")`
-- 数据目录：源码模式 `K:\vibecoding\magent\data\`；打包版 `%LOCALAPPDATA%\magent\`
+- 数据目录：源码模式 `I:\vibecoding\magent\data\`；打包版 `%LOCALAPPDATA%\magent\`
 - Playwright 浏览器内核：`%LOCALAPPDATA%\ms-playwright\`（chromium-1234 已装了）
 - 注意：Git Bash 里的 `curl` 走 schannel 需要 `--ssl-no-revoke`；GitHub 直连可用 API
 
@@ -171,7 +173,7 @@ powershell Compress-Archive -Path 'dist\MagnetSearch','dist\MagnetSearch-cli' \
 ## 7. 当前状态与待办
 
 ### 测试状态
-- **77 个测试全绿**（覆盖 bencode/magnet/krpc/storage/sources×7/subs/thumbs/zero_cili/javdb/JavDB窗口）
+- **162 个测试全绿**（覆盖 bencode/magnet/krpc/storage/sources×12/subs/thumbs/zero_cili/javdb/ed2k/JavDB窗口/导出/硬超时）
 - 已修复：翻译桥测试的 mock 层级问题（曾偶发失败）
 
 ### ⭐ 立即待办（接手后先做）——已于 2026-09-12 二次会话完成，详见 §10
@@ -364,9 +366,9 @@ powershell Compress-Archive -Path 'dist\MagnetSearch','dist\MagnetSearch-cli' \
 ## 11. 给新 agent 的第一句话建议
 
 ```
-请先阅读 K:\vibecoding\magent\HANDOFF.md。
-重点是 §10（上次审查修复了 24 个运行时/打包 bug，并加了回归检查）。
-然后跑 $PY -m pytest tests/ -q 确认 70 个测试全绿。
+请先阅读 I:\vibecoding\magent\HANDOFF.md。
+重点是 §18（最新一次接手审查：修了导出列错位、源重名、单源硬超时等）。
+然后跑 $PY -m pytest tests/ -q 确认 162 个测试全绿。
 ```
 
 
@@ -579,3 +581,64 @@ theme.py 全面重写（原文件有两个重复的 apply()，已顺手清理）
 
 状态色点保持语义绿/黄/红（`_CHIP_COLORS`），因 `_open_direct_ok_sites`
 用样式串匹配判断，改色会破坏逻辑——待后续重构为状态字典。
+
+
+---
+
+## 18. 【2026-12-10 三次交接】接手审查 + 修复记录
+
+### 环境与现状确认
+- 项目已迁到 **`I:\vibecoding\magent`**（旧文档里的 `K:` 路径全部作废，§2 已同步）。
+- 接手时：**152 个测试全绿**；仓库**没有版本控制**（本次已 `git init` + 基线提交）。
+- 本机：Python 3.12.10 / libtorrent 2.1.1 / PySide6 6.11.2 / playwright 1.62 /
+  curl_cffi 0.16.3 / pyinstaller 6.22.2。Clash 服务在跑，但 **7897 端口未监听**
+  （所以下面的实测都是直连结果）。
+- 用户库 `data/magnet.db`：779 条（760 条有名称）。来源分布：bitsearch 428 /
+  apibay 217 / nyaa 70 / 0cili 43 / dht 19 / dmhy 1 / manual 1。
+
+### 实测：源站现状（2026-12，直连、无代理）
+| 源 | 可用 | 实测 |
+|---|---|---|
+| apibay | ✅ | `wandering earth` 60 条；冷启动首个请求可能 8s+，随后 2-4s |
+| 0cili | ✅ | 8 条，两段式正常 |
+| heimabo | ✅ | 10 条，单独一轮 **17.3s**（挑战 + 列表 + 串行 10 个详情页） |
+| nyaa / dmhy / bitsearch / solid / knaben / yts | ❌ 直连 | 超时或 SSL 被断，需代理（与旧文档一致） |
+| btsow | ❌ | 门户可达但结果恒空，单源可拖到 **60s+** |
+| btmovi / heimacili | ❌ | 403 Forbidden / Cloudflare「Just a moment」 |
+
+端到端一轮「全部源」（离线 UI + 真实网络，9 个启用源）：
+**24.2s 完成，249 条结果，6 个被墙源已自动熔断**。
+修复前同样的网络条件下，单个黑洞源就能把这一轮拖到 60s 以上。
+
+### 修复的真实缺陷
+| # | 位置 | 症状 | 根因 / 修法 |
+|---|---|---|---|
+| 1 | `ui/main_window.py: export_results` | 导出的 CSV **从「热度」列开始整体错位一列**：来源列装着扩张名、infohash 列装着时间戳 | 表头是 `COLS + ["magnet"]`（7 列），数据行写 8 个值。改为一对一的 `EXPORT_COLS`（名称/大小(字节)/类型/来源/做种数/发现时间/infohash/磁力链接），新增 `tests/test_export.py` 锁死 |
+| 2 | 同上 | 多选导出时缺字段 | 同上；顺带把 seeders 纳入导出 |
+| 3 | `_copy_selected` | 多选后**只复制第一行**的磁力 | 改为逐行复制、换行分隔，状态栏显示条数；抽出 `_selected_links()` 便于测试 |
+| 4 | `sources/protected_sites.py` | 下拉框/源状态栏出现**两个「黑马磁力」** | heimacili 与 heimabo 同名。改为「黑马磁力(镜像)」，并加 `test_source_display_names_unique` |
+| 5 | `sources/protected_sites.py` | 每次「全部源」都为两个死站白等超时 | btmovi/heimacili 实测 403/CF 盾，改 `enabled_by_default=False`（仍可在设置里勾选恢复） |
+| 6 | `ui/main_window.py` 搜索 / 继续搜索 | 单个黑洞源可把一轮搜索拖到 **60s+**，状态栏长期停在「搜索中 n/11」 | 新增 `_call_bounded()` 守护线程硬超时；默认 `web_timeout + 10s`，适配器可用 `search_budget` 声明更大值（heimabo 45s / 0cili 35s）。超时按失败熔断；`tests/test_source_deadline.py` 锁死 |
+| 7 | `ui/main_window.py` 源状态栏 | 健康状态判定**靠匹配 QSS 颜色字符串**（一改主题色就失效，改色即坏逻辑） | 改为 `self._health_state: dict[源id → ok/proxy/fail]`；颜色只负责呈现 |
+| 8 | `ui/health_dialog.py` | 提示让用户点「🌐 源网站」按钮——该按钮早已被状态栏取代 | 改为指向底部「源状态 ♡」栏 |
+| 9 | `ui/health_dialog.py` | 详细检测只有单态（只按全局代理探测），与状态栏三态不一致 | 改用 `health.check_source()`（直连→代理），状态列显示 ✅直连可用/⚠需代理/❌不通，延迟列单独提取 |
+
+### 顺带完成的工程化
+- **建立 git 仓库**：`git init` + 基线提交 `chore: baseline snapshot ...`。
+  `.gitignore` 补上 `.pytest_cache/`、`.pytest_tmp/`、`pytest-of-*/`、`out/`、`.v2c/`、
+  `*.log`、`tmp_*.html`。以后改代码先提交，避免再出现「无备份可回滚」。
+- README 的过时描述按现状改写：「🌐 源网站」按钮、「源健康检查」按钮、
+  「继续搜索只支持 0cili」、源表补齐 nyaa/dmhy/bitsearch、默认关闭的源说明。
+- 测试 **152 → 162 全绿**（纯离线，~5s）。
+
+### 仍然待办（按价值排序）
+1. **镜像并行竞速**：bitsearch/solid/yts 现在按镜像**串行**试，第一个被墙就白等一个
+   timeout（yts 3 镜像最坏 36s）。改成并发首胜预计能把首轮压到 12s 左右。
+2. **源状态栏拥挤**：12 个色点在 1180px 宽下已接近极限，可收成「源状态 N/M」+ 弹出面板。
+3. **打包体积**：UI 224.3MB，其中 playwright 103.5MB（含 node.exe 92MB）。
+   若要减，可把无头/JavDB 登录拆成按需下载的可选组件。
+4. **日志落盘**：目前只有 stderr，windowed exe 完全看不到。建议
+   `%LOCALAPPDATA%\magent\logs\app.log` + RotatingFileHandler（排查用户问题必需）。
+5. **收藏入口**：`favorite` 表、计数、右键菜单都齐了，但 UI 没有「只看收藏」筛选。
+6. **导入编码**：只按 UTF-8 读，GBK 的磁力清单会乱码；可按 utf-8-sig → gbk 顺序尝试。
+7. 代码签名（Defender 误报）、Inno Setup 安装包（M3 遗留）。

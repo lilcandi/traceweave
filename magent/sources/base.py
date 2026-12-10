@@ -178,6 +178,9 @@ class SearchSource:
     supports_more: bool = False  # 是否支持"继续搜索"翻页
     initial_pages: int = 1       # 常规搜索已消耗的页数
     more_rounds: int = 0         # "继续搜索"还能点几次
+    search_budget: float = 0.0   # 单源硬超时（秒）；0=用 web_timeout+10 的默认值。
+    # 两段式抓详情/需解 JS 挑战的源应显式设大（如 heimabo），否则并发搜索时
+    # 会被 UI 的硬超时提前放弃——结果直接丢失，而它又是中文命中主力。
 
     def search(self, query: str, timeout: float = 12.0) -> list:
         raise NotImplementedError

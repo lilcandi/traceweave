@@ -149,6 +149,17 @@ def test_all_sources_registered_and_unique():
         assert s.name and s.site_url and s.probe_url, f"{s.id} 元信息不全"
 
 
+def test_source_display_names_unique():
+    """显示名不能重名：下拉框/源状态栏都按 name 展示，重名会出现两个一样的项。
+
+    真实事故：heimabo 与 heimacili 都叫「黑马磁力」，UI 上无法区分。
+    """
+    from magent.sources import SOURCES
+    names = [s.name for s in SOURCES]
+    dupes = {n for n in names if names.count(n) > 1}
+    assert not dupes, f"源显示名重复：{sorted(dupes)}"
+
+
 def test_source_network_failure_never_raises():
     """任何源在完全抓不到东西时都必须返回 []，不能把异常抛给 UI。
 
@@ -162,3 +173,16 @@ def test_source_network_failure_never_raises():
              patch.object(s, "_collect_rows", return_value=[], create=True), \
              patch("magent.zh2en.translate_zh2en", return_value=None):
             assert s.search("test") == [], f"{s.id} 空响应时未返回 []"
+
+
+def test_slow_detail_sources_declare_hard_budget():
+    """两段式抓详情的源必须声明更大的硬超时，否则并发搜索时会被提前放弃。
+
+    heimabo 单独一轮实测 17s（挑战 + 列表 + 串行 10 个详情），
+    默认 web_timeout+10s 在 9 源并发时会把它杀掉。
+    """
+    from magent.sources import SOURCES
+    slow = {s.id: s.search_budget for s in SOURCES
+            if s.id in ("heimabo", "0cili")}
+    assert set(slow) == {"heimabo", "0cili"}
+    assert all(v >= 30 for v in slow.values()), slow

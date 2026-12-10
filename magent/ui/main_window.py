@@ -38,8 +38,13 @@ from .subs_dialog import SubsDialog
 from .ultra_dialog import UltraDialog
 
 COLS = ["名称", "大小", "热度", "来源", "发现时间", "infohash"]
+# 导出列必须与写出的值**逐列对应**：曾出现表头 7 列、数据 8 列，
+# 导致「来源/时间/infohash」整体错位。改动时两边一起改，测试锁死。
+EXPORT_COLS = ["名称", "大小(字节)", "类型", "来源", "做种数", "发现时间",
+               "infohash", "磁力链接"]
 CRAWL_INTERVAL_MS = 2000
 SRC_COOLDOWN_SEC = 300  # 连续失败源暂停参与的冷却时长
+SRC_HARD_GRACE = 10.0   # 单源硬超时 = web_timeout + 该值（多镜像轮询的兜底）
 
 log = logging.getLogger(__name__)
 
@@ -139,6 +144,33 @@ def time_str(ts: int) -> str:
     return _t.strftime("%Y-%m-%d", _t.localtime(ts)) if ts else ""
 
 
+def _call_bounded(fn, timeout: float):
+    """在独立守护线程里执行 fn，超过 timeout 就放弃等待。
+
+    urllib 的 timeout 只覆盖 socket 读写：DNS 解析、多个镜像域轮换和
+    两段式详情串行抓取都不受它约束。实测被黑洞的源（btsow）能把一次
+    search 拖到 60s 以上，界面「搜索中 源 n/11」长时间不结束。
+    线程无法强杀，这里只是不再等它；调用方按失败熔断，不会重复踩坑。
+    """
+    box: dict = {}
+    done = threading.Event()
+
+    def _run():
+        try:
+            box["value"] = fn()
+        except Exception as e:   # 源适配器的异常要原样带回调用方统计
+            box["error"] = e
+        finally:
+            done.set()
+
+    threading.Thread(target=_run, name="src-call", daemon=True).start()
+    if not done.wait(timeout):
+        raise TimeoutError(f"源响应超过 {timeout:.0f}s，已放弃")
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
 class SettingsDialog(QDialog):
     def __init__(self, cfg: dict, parent=None):
         super().__init__(parent)
@@ -226,6 +258,7 @@ class MainWindow(QMainWindow):
         self._pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="web-src")
         # 源状态栏：独立线程池，避免与搜索抢并发
         self._health_token = 0
+        self._health_state: dict[str, str] = {}   # 源id → ok/proxy/fail/checking
         self._health_pool = ThreadPoolExecutor(max_workers=8,
                                                thread_name_prefix="health")
 
@@ -490,16 +523,28 @@ class MainWindow(QMainWindow):
         self._merged.append(r)
         return True
 
+    def _budget_for(self, src, timeout: float | None = None) -> float:
+        """单源硬超时（秒）：默认 web_timeout + 10；源可声明 search_budget 覆盖。
+
+        两段式抓详情的源（heimabo/0cili）天然慢，给固定的默认值会在并发搜索时
+        被提前放弃，结果整源丢失——这类源自己声明更大的预算。
+        """
+        t = float(self.cfg.get("web_timeout", 12)) if timeout is None else float(timeout)
+        own = float(getattr(src, "search_budget", 0.0) or 0.0)
+        return own if own > 0 else t + SRC_HARD_GRACE
+
     def _web_search(self, token: int, src, query: str) -> None:
         """工作线程：单源检索；任何异常只算该源失败，不牵连其它源。"""
         if time.monotonic() < self._src_cooldown.get(src.id, 0.0):
             self.search_done.emit(token, src.id, [], "")  # 冷却中，直接跳过
             return
         t0 = time.monotonic()
+        timeout = float(self.cfg.get("web_timeout", 12))
         try:
-            results = src.search(query, timeout=float(self.cfg.get("web_timeout", 12)))
+            results = _call_bounded(lambda: src.search(query, timeout=timeout),
+                                    self._budget_for(src, timeout))
             self._src_cooldown.pop(src.id, None)
-            if not results and time.monotonic() - t0 >= float(self.cfg.get("web_timeout", 12)):
+            if not results and time.monotonic() - t0 >= timeout:
                 # 耗尽整个超时预算仍 0 结果：多半是死站/被墙，进冷却
                 self._src_cooldown[src.id] = time.monotonic() + SRC_COOLDOWN_SEC
             self.search_done.emit(token, src.id, results[:100], "")
@@ -743,8 +788,10 @@ class MainWindow(QMainWindow):
             self.more_done.emit(token, src.id, [], "")  # 冷却中，直接跳过
             return
         try:
-            results = src.search_more(
-                q, page, timeout=float(self.cfg.get("web_timeout", 12)))
+            timeout = float(self.cfg.get("web_timeout", 12))
+            results = _call_bounded(
+                lambda: src.search_more(q, page, timeout=timeout),
+                self._budget_for(src, timeout))
             self._src_cooldown.pop(src.id, None)
             self.more_done.emit(token, src.id, results[:100], "")
         except Exception as e:
@@ -894,19 +941,20 @@ class MainWindow(QMainWindow):
         btn.setStyleSheet(self._chip_qss(state))
         btn.setToolTip(tooltip)
         self._health_detail[sid] = tooltip
+        self._health_state[sid] = state
 
     def _on_health_done(self, token: int, sid: str, state: str, detail: str) -> None:
         if token != self._health_token:
             return
         self._set_chip(sid, state, f"{detail}\n（点击可在浏览器打开该网站）")
+        # 状态计数以字典为准：色点颜色只是呈现，不能当数据源
         done = sum(1 for s in sources.SOURCES
-                   if self.health_chips[s.id].styleSheet()
-                   != self._chip_qss("checking"))
+                   if self._health_state.get(s.id, "checking") != "checking")
         if done >= len(sources.SOURCES):
             ok = sum(1 for s in sources.SOURCES
-                     if "2e9e4f" in self.health_chips[s.id].styleSheet())
+                     if self._health_state.get(s.id) == "ok")
             proxy = sum(1 for s in sources.SOURCES
-                        if "d9a520" in self.health_chips[s.id].styleSheet())
+                        if self._health_state.get(s.id) == "proxy")
             fail = len(sources.SOURCES) - ok - proxy
             self.health_summary.setText(
                 f"直连 {ok} · 需代理 {proxy} · 不通 {fail}")
@@ -943,7 +991,7 @@ class MainWindow(QMainWindow):
         q = self.qedit.text().strip()
         opened = 0
         for s in sources.SOURCES:
-            if "2e9e4f" not in self.health_chips[s.id].styleSheet():
+            if self._health_state.get(s.id) != "ok":
                 continue
             tpl = health.SEARCH_URLS.get(s.id, "")
             url = tpl.format(q=urllib.parse.quote(q)) if (q and tpl) else s.site_url
@@ -989,13 +1037,18 @@ class MainWindow(QMainWindow):
             for r in sel:
                 self.storage.set_favorite(r["infohash"], False)
 
+    def _selected_links(self) -> list[str]:
+        """当前选中行对应的磁力链接（多选=多条，顺序与表格一致）。"""
+        return [magnet.build(it["infohash"], it.get("name"))
+                for it in self._selected()]
+
     def _copy_selected(self) -> None:
         sel = self._selected()
         if not sel:
             return
-        r = sel[0]
-        link = magnet.build(r["infohash"], r["name"])
-        QApplication.clipboard().setText(link)
+        links = [magnet.build(it["infohash"], it.get("name")) for it in sel]
+        # 多选时复制全部链接（每行一条），而不是只复制第一行
+        QApplication.clipboard().setText("\n".join(links))
         # 点击过的结果：✓ 前缀 + 置灰。先批量加入集合再做一次模型重置，
         # 逐条 mark_visited 会触发 N 次全表重置并清空选择、回跳滚动位置
         touched = False
@@ -1007,7 +1060,10 @@ class MainWindow(QMainWindow):
         if touched:
             self.model.beginResetModel()
             self.model.endResetModel()
-        self.status.setText(f"已复制: {link[:80]}…")
+        if len(links) > 1:
+            self.status.setText(f"已复制 {len(links)} 条磁力链接")
+        else:
+            self.status.setText(f"已复制: {links[0][:80]}…")
 
     # ---------- 爬虫控制 ----------
 
@@ -1090,14 +1146,19 @@ class MainWindow(QMainWindow):
         else:
             with open(path, "w", encoding="utf-8-sig", newline="") as f:
                 w = csv.writer(f)
-                w.writerow(COLS + ["magnet"])
+                w.writerow(EXPORT_COLS)
                 for r in rows:
                     # 网络源结果可能缺 file_count/ext（SearchResult 无此字段）
-                    w.writerow([r.get("name") or "", r.get("total_size", ""),
-                                r.get("file_count", ""), r.get("ext", ""),
-                                r.get("source", ""), r.get("discovered_at", ""),
-                                r["infohash"],
-                                magnet.build(r["infohash"], r.get("name"))])
+                    w.writerow([
+                        r.get("name") or "",
+                        r.get("total_size") or 0,
+                        r.get("ext") or "",
+                        r.get("source") or "",
+                        "" if r.get("seeders") is None else r.get("seeders"),
+                        r.get("discovered_at") or 0,
+                        r["infohash"],
+                        magnet.build(r["infohash"], r.get("name")),
+                    ])
         self.status.setText(f"已导出 {len(rows)} 条 → {path}")
 
     def open_settings(self) -> None:
