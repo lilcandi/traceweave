@@ -69,6 +69,7 @@ def test_no_undefined_global_reads():
 # Qt 基类/信号与内部约定注入的属性，不参与"赋值检查"
 _QT_BASE = {
     "setWindowTitle", "resize", "setCentralWidget", "statusBar", "accept",
+    "saveGeometry", "restoreGeometry",
     "reject", "beginResetModel", "endResetModel", "setEnabled", "setToolTip",
     "setChecked", "setText", "show", "close", "setStyleSheet", "setLayout",
 }

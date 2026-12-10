@@ -107,6 +107,8 @@ class TorrentModel(QAbstractTableModel):
                 name = r["name"] or "（未知名称）"
                 if r.get("infohash") in self.favs:
                     name = "★ " + name
+                if (r.get("_variants") or 1) > 1:
+                    name += f"  [+{r['_variants'] - 1} 版本]"
                 if r.get("infohash") in self.visited:
                     return "✓ " + name
                 return name
@@ -132,6 +134,40 @@ class TorrentModel(QAbstractTableModel):
             if r.get("infohash") in self.visited:
                 return QColor("#8e8e99")  # 点击过的置灰（深浅主题都可见）
         return None
+
+
+_GROUP_NOISE = __import__("re").compile(
+    r"\b(2160p|1080p|720p|480p|4k|uhd|hdr|x26[45]|h\.?26[45]|hevc|web-?dl|webrip|bluray|"
+    r"brrip|remux|aac|dts|ddp?5\.1|10bit|proper|repack)\b|[\[\]【】()（）._\-]+",
+    __import__("re").I)
+
+
+def group_key(name: str) -> str:
+    """同名归并键：去掉分辨率/编码/符号等版本噪声后取前 40 字。"""
+    k = _GROUP_NOISE.sub(" ", (name or "").lower())
+    return " ".join(k.split())[:40]
+
+
+def group_rows(rows: list) -> list:
+    """按 group_key 归并，每组保留做种最多的一条，并标注 _variants 数量。"""
+    best: dict = {}
+    count: dict = {}
+    order: list = []
+    for r in rows:
+        k = group_key(r.get("name") or "") or r.get("infohash")
+        count[k] = count.get(k, 0) + 1
+        cur = best.get(k)
+        if cur is None:
+            order.append(k)
+            best[k] = r
+        elif (r.get("seeders") or -1) > (cur.get("seeders") or -1):
+            best[k] = r
+    out = []
+    for k in order:
+        r = dict(best[k])
+        r["_variants"] = count[k]
+        out.append(r)
+    return out
 
 
 def _human(n) -> str:
@@ -268,6 +304,7 @@ class MainWindow(QMainWindow):
                                                thread_name_prefix="health")
 
         self._build_ui()
+        self._restore_state()
         self.theme_btn.setText("🌙 深色" if bool(self.cfg.get("dark_theme", True)) else "☀️ 浅色")
         self.crawler_stopped.connect(self._on_crawler_stopped)
         self.search_done.connect(self._on_search_done)
@@ -353,7 +390,13 @@ class MainWindow(QMainWindow):
         self.filter_edit = QLineEdit(placeholderText="🔍 在结果中筛选（如 1080p 中字 -cam）… Ctrl+L")
         self.filter_edit.setClearButtonEnabled(True)
         self.filter_edit.textChanged.connect(lambda _: self._render_merged())
-        lv.addWidget(self.filter_edit)
+        frow = QHBoxLayout()
+        frow.addWidget(self.filter_edit, 1)
+        self.group_cb = QCheckBox("合并同名资源")
+        self.group_cb.setToolTip("同一片名在多个源/多个版本只显示做种最多的一条，名称后标注 [+N 版本]")
+        self.group_cb.toggled.connect(lambda _: self._render_merged())
+        frow.addWidget(self.group_cb)
+        lv.addLayout(frow)
         lv.addWidget(self.table)
         splitter.addWidget(left)
         splitter.addWidget(self._build_preview())
@@ -451,6 +494,10 @@ class MainWindow(QMainWindow):
         v.addWidget(self.prev_img)
         v.addWidget(self.prev_name)
         v.addWidget(self.prev_meta)
+        self.prev_files = QLabel("")
+        self.prev_files.setWordWrap(True)
+        self.prev_files.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        v.addWidget(self.prev_files)
         v.addWidget(open_btn)
         v.addWidget(btn)
         v.addWidget(fav_btn)
@@ -473,6 +520,7 @@ class MainWindow(QMainWindow):
             f"来源: {r.get('source') or '—'}",
             f"做种: {'?' if sd is None else sd}",
         ]))
+        self.prev_files.setText(self._files_text(r.get("infohash") or ""))
         self.prev_img.setPixmap(QPixmap())
         if not name:
             self.prev_img.setText("无预览图")
@@ -729,11 +777,26 @@ class MainWindow(QMainWindow):
         更新期间临时关闭表格排序：setSortingEnabled 下每次 reset 都会
         触发视图重排序并与 reset 嵌套，曾出现"模型有行、表格空白"。
         """
-        view = self._text_filter(self._filtered_view(self._merged))[:self._result_limit]
+        view = self._text_filter(self._filtered_view(self._merged))
+        if getattr(self, "group_cb", None) is not None and self.group_cb.isChecked():
+            view = group_rows(view)
+        view = view[:self._result_limit]
         sorting = self.table.isSortingEnabled()
         self.table.setSortingEnabled(False)
         self.model.update_rows(view)
         self.table.setSortingEnabled(sorting)
+
+    def _files_text(self, infohash: str) -> str:
+        try:
+            files = self.storage.files(infohash, 30)
+        except Exception:
+            files = []
+        if not files:
+            return "<span style='color:#8e8e99'>文件列表：暂无（网络源结果不含文件清单）</span>"
+        lines = [f"{p.split('/')[-1][:48]} — {_human(s)}" for p, s in files[:12]]
+        more = f"<br>… 共 {len(files)}+ 个文件" if len(files) > 12 else ""
+        return "<b>文件列表</b><br>" + "<br>".join(
+            l.replace("<", "&lt;") for l in lines) + more
 
     def _text_filter(self, rows) -> list:
         """结果内筛选：空格分隔=全部包含；前缀 - 表示排除。不区分大小写。"""
@@ -1221,7 +1284,38 @@ class MainWindow(QMainWindow):
             parts.append(f"库中共 {total} 条")
         self.crawl_status.setText(" | ".join(parts))  # 常驻右侧，不挤占搜索状态
 
+    def _restore_state(self) -> None:
+        st = self.cfg.get("ui_state") or {}
+        try:
+            if st.get("geometry"):
+                self.restoreGeometry(bytes.fromhex(st["geometry"]))
+            if st.get("header"):
+                self.table.horizontalHeader().restoreState(bytes.fromhex(st["header"]))
+            for box, key in ((self.source_box, "source"), (self.type_box, "type"),
+                             (self.order_box, "order")):
+                i = box.findData(st.get(key))
+                if i >= 0 and box.itemData(i) != FAV_KEY:
+                    box.setCurrentIndex(i)
+            self.group_cb.setChecked(bool(st.get("group")))
+        except Exception as e:
+            log.warning("恢复界面状态失败: %s", e)
+
+    def _save_state(self) -> None:
+        try:
+            self.cfg["ui_state"] = {
+                "geometry": bytes(self.saveGeometry()).hex(),
+                "header": bytes(self.table.horizontalHeader().saveState()).hex(),
+                "source": self.source_box.currentData(),
+                "type": self.type_box.currentData(),
+                "order": self.order_box.currentData(),
+                "group": self.group_cb.isChecked(),
+            }
+            config.save(self.cfg)
+        except Exception as e:
+            log.warning("保存界面状态失败: %s", e)
+
     def closeEvent(self, event) -> None:
+        self._save_state()
         if self._pipeline and not self._pipeline.stop.is_set():
             self._pipeline.stop_and_join(5.0)
         self._pool.shutdown(wait=False, cancel_futures=True)

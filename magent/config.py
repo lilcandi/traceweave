@@ -34,6 +34,7 @@ DEFAULTS = {
     "dark_theme": True,      # 黑白女仆暗色主题
     "proxy": "",             # 网络代理（如 http://127.0.0.1:7890），留空=直连
     "health_check_on_startup": True,  # 启动时自动检测源连通性（底部状态栏）
+    "ui_state": {},          # 窗口几何/列宽/上次选择的源·类型·排序（自动保存）
 }
 
 

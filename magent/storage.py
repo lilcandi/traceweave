@@ -358,6 +358,12 @@ class Storage:
         favs = c.execute("SELECT COUNT(*) n FROM favorite").fetchone()["n"]
         return {"total": total, "named": named, "favorites": favs}
 
+    def files(self, infohash: str, limit: int = 200) -> list:
+        """种子内文件清单 [(path, size)]；仅 DHT 元数据抓取过的条目才有。"""
+        return [(r["path"], r["size"]) for r in self._conn().execute(
+            "SELECT f.path, f.size FROM file f JOIN torrent t ON t.id = f.torrent_id"
+            " WHERE t.infohash=? ORDER BY f.size DESC LIMIT ?", (infohash, limit))]
+
     def favorite_set(self) -> set:
         """全部已收藏的 infohash（用于结果表 ★ 标记）。"""
         return {r[0] for r in self._conn().execute(
