@@ -142,8 +142,9 @@ def test_all_sources_registered_and_unique():
     """全部源都要在注册表里，id 不能重名（UI 的启停开关按 id 存）。"""
     from magent.sources import SOURCES
     ids = [s.id for s in SOURCES]
-    assert ids == ["apibay", "0cili", "heimabo", "nyaa", "dmhy", "bitsearch",
-                   "solid", "knaben", "yts", "btsow", "btmovi", "heimacili"], ids
+    assert ids == ["apibay", "0cili", "heimabo", "csv", "animegarden",
+                   "nyaa", "dmhy", "bitsearch", "solid", "knaben", "yts",
+                   "btsow", "btmovi", "heimacili"], ids
     assert len(ids) == len(set(ids))
     for s in SOURCES:
         assert s.name and s.site_url and s.probe_url, f"{s.id} 元信息不全"

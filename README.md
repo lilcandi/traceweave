@@ -106,8 +106,10 @@ data/               # 运行时生成：magnet.db / config.json / stats.json
 | Solid Torrents | JSON API | 独立索引站；`.to`/`.net` 双镜像轮换 |
 | Knaben | JSON API（POST） | 元搜索聚合站，覆盖面广；API 在 api.knaben.eu |
 | YTS 电影 | JSON API | 电影资源专精，做种数普遍高；多镜像轮换；中文查询自动转英文译名（与海盗湾同一翻译桥） |
+| Torrents-CSV (DHT) | JSON API | 独立 DHT 索引，直连可用；单关键词 25–40 条，中文命中好；支持 `after` 游标深分页；与 apibay 结果重叠低，是「更多结果」的主力 |
+| AnimeGarden (中文动漫) | JSON API | 中文动漫/字幕组聚合，直连可用；直出 base32 magnet（已归一化去重）；中文关键词命中极好；偶发超时已加重试兜底 |
 
-> **直连实测（2026-12）**：apibay / 0cili / heimabo 不挂代理即可用；nyaa / dmhy / bitsearch / solid / knaben / yts 在本机需代理。连通性随网络环境变化，以底部「源状态」栏的实时检测为准。
+> **直连实测（2026-12）**：apibay / 0cili / heimabo / Torrents-CSV / AnimeGarden 不挂代理即可用；nyaa / dmhy / bitsearch / solid / knaben / yts 在本机需代理。连通性随网络环境变化，以底部「源状态」栏的实时检测为准。
 
 > **默认关闭的源**：BTSOW（站点长期无结果）、磁力蜘蛛 btmovi、黑马磁力镜像 heimacili（均被 Cloudflare/403 拦住）。它们仍保留在设置与源状态栏里，站点恢复后勾选即可启用——默认关闭是为了避免每次「全部源」搜索都白等一个完整超时。
 

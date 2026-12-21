@@ -1,6 +1,7 @@
 """搜索源注册表：内置源清单 + 按配置/选择过滤。"""
 from __future__ import annotations
 
+from .animegarden import AnimeGardenSource
 from .apibay import ApibaySource
 from .bitsearch import BitsearchSource
 from .btsow import BtsowSource
@@ -10,11 +11,13 @@ from .knaben import KnabenSource
 from .nyaa import NyaaSource
 from .protected_sites import BtmoviSource, HeimaciliSource
 from .solid import SolidTorrentsSource
+from .torrents_csv import TorrentsCsvSource
 from .yts import YtsSource
 from .zero_cili import WujiSource
 
 SOURCES = [
-    ApibaySource(), WujiSource(), HeimaSource(), NyaaSource(), DmhySource(),
+    ApibaySource(), WujiSource(), HeimaSource(), TorrentsCsvSource(),
+    AnimeGardenSource(), NyaaSource(), DmhySource(),
     BitsearchSource(), SolidTorrentsSource(), KnabenSource(), YtsSource(),
     BtsowSource(), BtmoviSource(), HeimaciliSource(),
 ]
