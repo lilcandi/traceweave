@@ -277,6 +277,11 @@ class SettingsDialog(QDialog):
         dht_form.addRow("主动发包速率（包/秒）", self.pps)
         dht_form.addRow("元数据并发数", self.conc)
         dht_form.addRow("元数据超时（秒）", self.timeout)
+        self.bep51_cb = QCheckBox("BEP-51 主动采样（主动向 DHT 节点索取 infohash）")
+        self.bep51_cb.setChecked(bool(cfg.get("bep51_sampling", True)))
+        self.bep51_cb.setToolTip("关闭后仅被动嗅探；开启后每 60s 向路由表节点索取样本，"
+                                 "能显著提升冷门资源的发现量（对 DHT 友好，有退避）")
+        dht_form.addRow("主动采样", self.bep51_cb)
         tabs.addTab(dht_tab, "DHT 引擎参数")
 
         # ---------- 搜索源开关 ----------
@@ -1510,9 +1515,13 @@ class MainWindow(QMainWindow):
             "爬虫运行中" if running else "爬虫未运行",
             f"DHT 节点 {data.get('nodes', 0)}",
             f"已发现 {data.get('infohashes', 0)}",
-            f"元数据 成功 {data.get('meta_ok', 0)} / 失败 {data.get('meta_fail', 0)}"
-            f"（在途 {data.get('meta_pending', 0)}）",
         ]
+        # BEP-51 主动采样指标（有采样才显示，避免干扰旧用户）
+        if data.get("sample_hashes"):
+            parts.append(f"主动采样 {data['sample_hashes']} 个 hash")
+        parts.append(
+            f"元数据 成功 {data.get('meta_ok', 0)} / 失败 {data.get('meta_fail', 0)}"
+            f"（在途 {data.get('meta_pending', 0)}）")
         if total:
             parts.append(f"库中共 {total} 条")
         self.crawl_status.setText(" | ".join(parts))  # 常驻右侧，不挤占搜索状态
@@ -1647,6 +1656,7 @@ class MainWindow(QMainWindow):
                 "dht_port": dlg.port.value(), "out_pps": dlg.pps.value(),
                 "meta_concurrency": dlg.conc.value(),
                 "meta_timeout": dlg.timeout.value(),
+                "bep51_sampling": dlg.bep51_cb.isChecked(),
                 "dark_theme": dlg.dark_cb.isChecked(),
                 "use_headless": dlg.headless_cb.isChecked(),
                 "health_check_on_startup": dlg.health_start_cb.isChecked(),

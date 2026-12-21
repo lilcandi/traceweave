@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import heapq
 import itertools
+import json
 import os
 import queue
 import random
@@ -17,7 +18,9 @@ import socket
 import threading
 import time
 from collections import OrderedDict
+from pathlib import Path
 
+from .. import config
 from .. import krpc
 
 BOOTSTRAP_NODES = [
@@ -31,6 +34,8 @@ _K = 8
 _SEEN_CAP = 200_000
 _RECV_BUF = 8192
 _RECV_BURST = 64  # 单次 select 唤醒最多读包数，读完让出控制权继续限速
+_SAMPLE_INTERVAL = 60.0   # BEP-51: 两轮主动采样之间的最小间隔（秒）
+_SAMPLE_TARGETS = 4       # 每轮向几个目标节点发 sample_infohashes
 
 
 def resolve_routers() -> list:
@@ -85,6 +90,53 @@ class RoutingTable:
     def __len__(self) -> int:
         return len(self._nodes)
 
+    # ---------- 持久化（BEP-5 建议跨启动保存路由表） ----------
+
+    def save(self, path: Path) -> None:
+        """保存活跃节点：node_id(hex) + ip + port + 最近seen时间戳。
+
+        格式是纯 JSON 数组，简单可读；写临时文件再 rename 避免中途崩溃
+        留下半截文件。节点上限按 limit 截断，避免文件无限增长。
+        """
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            items = [
+                [nid.hex(), addr[0], addr[1], int(seen)]
+                for nid, (addr, seen) in list(self._nodes.items())[:self._limit]
+            ]
+            tmp = path.with_suffix(path.suffix + ".tmp")
+            tmp.write_text(json.dumps(items), encoding="utf-8")
+            tmp.replace(path)
+        except (OSError, ValueError, TypeError):
+            pass
+
+    def load(self, path: Path) -> int:
+        """加载已保存节点；返回成功加载数。跳过损坏/过期项。"""
+        try:
+            items = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return 0
+        if not isinstance(items, list):
+            return 0
+        count = 0
+        now = time.monotonic()
+        for item in items:
+            if not isinstance(item, list) or len(item) < 3:
+                continue
+            try:
+                nid = bytes.fromhex(item[0])
+                ip, port = str(item[1]), int(item[2])
+                seen = int(item[3]) if len(item) > 3 else 0
+            except (ValueError, TypeError):
+                continue
+            if len(nid) != 20 or not ip or not (0 < port < 65536):
+                continue
+            if seen and now - seen > 86400:  # 超过 1 天没见过的节点不加载
+                continue
+            self.add(nid, (ip, port))
+            count += 1
+        return count
+
 
 class Spider:
     """UDP DHT 爬虫。采集到的 infohash 经 sink 队列交给入库线程。"""
@@ -100,8 +152,18 @@ class Spider:
         self._seen: set[str] = set()
         self.routers: list = resolve_routers()
         self.sock: socket.socket | None = None
-
-    # ---------- 生命周期 ----------
+        # 路由表持久化路径（复用 config.DATA_DIR，打包版自动落到 %LOCALAPPDATA%）
+        self._table_path = Path(config.DATA_DIR) / "routing_table.json"
+        loaded = self.table.load(self._table_path)
+        self.stats["routing_loaded"] = loaded
+        self.stats["routing_table_size"] = len(self.table)
+        self._last_save = time.monotonic()
+        # BEP-51 主动采样状态
+        self._sample_tids: dict[bytes, float] = {}   # tid → 发出时间
+        self._sample_backoff: dict[str, float] = {}  # ip:port → 下次可采样时间
+        self._last_sample = 0.0
+        self._sample_enabled = bool(cfg.get("bep51_sampling", True))
+        self.stats["sample_hashes"] = 0
 
     def run(self) -> None:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -123,6 +185,24 @@ class Spider:
 
         while not self.stop.is_set():
             now = time.monotonic()
+
+            # 规模指标：每小时新增 infohash 数、有名称比例（由 pipeline 写库侧补充）
+            self.stats["routing_table_size"] = len(self.table)
+            self.stats["seen_cap"] = _SEEN_CAP
+
+            # 路由表定期保存（每 60s），避免崩溃丢失整表
+            if now - self._last_save > 60.0:
+                self.table.save(self._table_path)
+                self._last_save = now
+
+            # BEP-51 主动采样
+            if self._sample_enabled and now - self._last_sample > _SAMPLE_INTERVAL:
+                self._send_sample_queries(now)
+                self._last_sample = now
+            if self._sample_tids:
+                expired = [t for t, ts in self._sample_tids.items() if now - ts > 120]
+                for t in expired:
+                    self._sample_tids.pop(t, None)
 
             # node ID 轮换：采样 DHT 键空间不同区域，放大被动嗅探覆盖面
             if id_rotate > 0 and now - last_rotate > id_rotate:
@@ -156,6 +236,7 @@ class Spider:
                 continue
             self._recv_ready(sock)
 
+        self.table.save(self._table_path)  # 退出时兜底保存
         sock.close()
 
     def _recv_ready(self, sock) -> int:
@@ -192,6 +273,32 @@ class Spider:
 
     def _send_find_node(self, addr, target: bytes) -> None:
         self._send(krpc.make_query("find_node", self.my_id, target=target), addr)
+
+    def _send_sample_queries(self, now: float) -> None:
+        """BEP-51：向路由表中若干目标发 sample_infohashes 查询。
+
+        用 XOR 距离最近的目标节点，避免重复对同一节点轮询（按 interval 退避）。
+        发出的 tid 记录进 _sample_tids，响应里据此识别为采样回包。
+        """
+        if len(self.table) < 4:   # 路由表太小，先以 find_node 建表为主
+            return
+        sent = 0
+        for target_seed in range(_SAMPLE_TARGETS):
+            target = os.urandom(20)
+            closest = self.table.closest(target, k=_K)
+            for nid, addr in closest:
+                key = f"{addr[0]}:{addr[1]}"
+                if now < self._sample_backoff.get(key, 0.0):
+                    continue
+                tid = krpc.new_tid()
+                self._sample_tids[tid] = now
+                self._sample_backoff[key] = now + 600.0  # 保守退避 10 分钟
+                self._send(krpc.make_query(
+                    "sample_infohashes", self.my_id, tid=tid, target=target), addr)
+                self.stats["sent"] = self.stats.get("sent", 0) + 1
+                sent += 1
+                break
+        self.stats["sample_queries"] = self.stats.get("sample_queries", 0) + sent
 
     # ---------- 入包处理 ----------
 
@@ -246,6 +353,7 @@ class Spider:
             self._send(krpc.make_error(tid, 204, "Method Unknown"), addr)
 
     def _on_response(self, msg: dict, addr) -> None:
+        tid = msg.get(b"t", b"")
         r = msg[b"r"]
         rid = r.get(b"id")
         if isinstance(rid, bytes):
@@ -253,6 +361,21 @@ class Spider:
         for nid, ip, port in krpc.decode_nodes(r.get(b"nodes")):
             self.table.add(nid, (ip, port))
         self.stats["nodes"] = len(self.table)
+        # BEP-51 采样响应：samples 是 20 字节二进制 infohash 列表
+        if tid in self._sample_tids:
+            self._sample_tids.pop(tid, None)
+            samples = r.get(b"samples")
+            if isinstance(samples, bytes):
+                n = 0
+                for i in range(0, len(samples) - len(samples) % 20, 20):
+                    self._harvest(samples[i:i + 20])
+                    n += 1
+                self.stats["sample_hashes"] = self.stats.get("sample_hashes", 0) + n
+            # 响应里的 interval 是节点建议的采样间隔；我们已用固定保守退避，
+            # 这里只在明显更短时收紧退避（尊重节点意图，避免无效轮询）
+            interval = r.get(b"interval")
+            if isinstance(interval, int) and 0 < interval < 21600:
+                pass  # 固定 600s 退避已经在合理范围内，暂不动态调整
 
     # ---------- 采集 ----------
 

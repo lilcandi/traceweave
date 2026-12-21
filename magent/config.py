@@ -29,6 +29,7 @@ DEFAULTS = {
     "meta_timeout": 90,      # 单个元数据抓取超时（秒）
     "meta_attempts": 2,      # 元数据抓取失败重试上限
     "id_rotate_sec": 240,    # node ID 轮换周期（秒），0=关闭；采样不同键空间区域
+    "bep51_sampling": True,  # BEP-51 主动采样 infohash（从"等广播"变"主动索取"）
     "web_timeout": 12,       # 网络搜索源单源超时（秒）
     "web_sources": {},       # 搜索源启停覆盖：{源id: True/False}
     "use_headless": True,   # 无头浏览器模式：绕过 JS 挑战型源站（需 playwright）

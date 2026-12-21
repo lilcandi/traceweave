@@ -14,10 +14,10 @@ def new_tid() -> bytes:
     return bytes(((n >> 8) & 0xFF, n & 0xFF))
 
 
-def make_query(q: str, my_id: bytes, **args) -> bytes:
+def make_query(q: str, my_id: bytes, tid: bytes | None = None, **args) -> bytes:
     a = {"id": my_id}
     a.update(args)
-    return bencode({"t": new_tid(), "y": "q", "q": q, "a": a})
+    return bencode({"t": tid if tid is not None else new_tid(), "y": "q", "q": q, "a": a})
 
 
 def make_response(tid: bytes, **r) -> bytes:
