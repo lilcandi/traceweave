@@ -691,9 +691,12 @@ class MainWindow(QMainWindow):
             return
 
         if key in (sources.ALL, sources.LOCAL):
+            # C：把本地库里同词的历史结果也纳入结果池一起排序——
+            # 用更大的检索上限（至少 2000），避免历史结果在合并前就被
+            # storage.search 的 LIMIT 砍掉；最终展示仍受 _result_limit 控制。
             rows, _ = self.storage.search(q, types=[t] if t else None,
                                           order=order,
-                                          limit=self._result_limit)
+                                          limit=max(self._result_limit, 2000))
             for r in rows:
                 self._add_merged(dict(r))
             self._render_merged()
@@ -723,6 +726,7 @@ class MainWindow(QMainWindow):
         self._more_page = {s.id: getattr(s, "initial_pages", 1) + 1 for s in web
                            if getattr(s, "supports_more", False)}
         self._more_added = 0
+        self._auto_extra_done = False   # A: 首轮完成后自动补抓一轮翻页源的结果
         self.more_btn.setEnabled(
             any(v > 0 for v in self._more_rounds.values()) and bool(q))
         self._update_status()
@@ -769,7 +773,7 @@ class MainWindow(QMainWindow):
             elif not results and time.monotonic() - t0 >= timeout:
                 # 耗尽整个超时预算仍 0 结果：多半是死站/被墙，进冷却
                 self._src_cooldown[src.id] = time.monotonic() + SRC_COOLDOWN_SEC
-            self.search_done.emit(token, src.id, results[:100],
+            self.search_done.emit(token, src.id, results,  # B: 不再截到 100 条
                                   _NET_UNREACHABLE_MARK if net_err else "")
         except Exception as e:
             self._src_cooldown[src.id] = time.monotonic() + SRC_COOLDOWN_SEC
@@ -799,6 +803,20 @@ class MainWindow(QMainWindow):
         self._update_progress()
         if self._ultra_active and self._done >= self._pending:
             QTimer.singleShot(300, self._ultra_continue)
+        elif (not getattr(self, "_auto_extra_done", True)
+              and self._done >= self._pending and self._pending
+              and any(v > 0 for v in self._more_rounds.values())):
+            # A：首轮全部返回后自动补抓一轮翻页源（csv/bitsearch/heimabo 等），
+            # 只补一轮，不无限循环；用户仍可继续点「继续搜索」深挖。
+            self._auto_extra_done = True
+            self.status.setText(f"首轮 {len(self._merged)} 条，自动补抓更多结果…")
+            QTimer.singleShot(200, lambda: self._auto_extra_round(token))
+
+    def _auto_extra_round(self, token: int) -> None:
+        """首轮完成后自动触发一轮翻页（复用 continue_search 的源选择逻辑）。"""
+        if token != self._search_token:
+            return  # 用户已经发起了新搜索，放弃这次自动补抓
+        self.continue_search()
 
     def _on_reorder(self) -> None:
         if self._merged:
@@ -1064,7 +1082,7 @@ class MainWindow(QMainWindow):
                 lambda: src.search_more(q, page, timeout=timeout),
                 self._budget_for(src, timeout))
             self._src_cooldown.pop(src.id, None)
-            self.more_done.emit(token, src.id, results[:100], "")
+            self.more_done.emit(token, src.id, results, "")  # B: 不截断
         except Exception as e:
             self._src_cooldown[src.id] = time.monotonic() + SRC_COOLDOWN_SEC
             self.more_done.emit(token, src.id, [], f"{type(e).__name__}: {e}")
@@ -1201,8 +1219,12 @@ class MainWindow(QMainWindow):
         self.health_summary.setText("检测中…")
 
     def _health_task(self, token: int, src) -> None:
+        # D：AnimeGarden 等慢源实测 3.9s 且偶发超时，统一 5s 容易误判红；
+        # 有 search_budget 声明的慢源给 12s，其余仍 5s 快速探测。
+        slow = float(getattr(src, "search_budget", 0.0) or 0.0) > 0
+        timeout = 12.0 if slow else 5.0
         state, detail = health.check_source(
-            src, proxy=self.cfg.get("proxy", ""), timeout=5.0)
+            src, proxy=self.cfg.get("proxy", ""), timeout=timeout)
         self.health_done.emit(token, src.id, state, detail)
 
     def _set_chip(self, sid: str, state: str, tooltip: str) -> None:
