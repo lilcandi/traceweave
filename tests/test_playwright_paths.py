@@ -80,10 +80,88 @@ def test_cli_spec_excludes_playwright():
         "CLI spec 仍在收集 playwright"
 
 
-def test_ui_spec_still_collects_playwright():
-    """UI 侧必须保留 playwright（JavDB 登录要用），别被一起瘦身掉。"""
+def test_ui_spec_excludes_playwright():
+    """v2.0 瘦身：UI 侧也不再内置 playwright，改由可选的 headless_addon 组件包提供。
+
+    真实变更（2026-12-21）：playwright driver（约 100MB，主要是 node.exe）曾是
+    UI exe 的体积大头。JavDB 登录/无头浏览器模式本来就是可选功能，代码早就按
+    "未安装也不崩"设计（见 headless.is_available() 的 ImportError 分支），只是
+    spec 一直 collect_all 把它硬塞进主包。现在排除它，运行时改由
+    headless._ensure_addon_on_path() 从旁边的 headless_addon 目录动态接上。
+    """
     spec = (ROOT / "MagnetSearch.spec").read_text(encoding="utf-8")
-    assert "collect_all('playwright')" in spec, "UI spec 丢失了 playwright 收集"
+    assert "excludes=['playwright']" in spec, \
+        "UI spec 未排除 playwright（瘦身目标落空，仍会多出约 100MB）"
+    assert "collect_all('playwright')" not in spec, \
+        "UI spec 仍在收集 playwright（应改由 headless_addon 组件包提供）"
+
+
+def test_addon_dir_none_when_not_frozen():
+    """源码模式不需要组件包目录，直接用环境里装好的 playwright。"""
+    from magent import headless
+    assert headless._addon_dir() is None
+
+
+def test_addon_dir_detected_when_present(tmp_path, monkeypatch):
+    """冻结模式下，exe 旁边的 headless_addon 文件夹存在就应被探测到。"""
+    from magent import headless
+
+    exe_dir = tmp_path / "MagnetSearch"
+    exe_dir.mkdir()
+    addon = exe_dir / "headless_addon"
+    addon.mkdir()
+    monkeypatch.setattr(headless.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(headless.sys, "executable", str(exe_dir / "MagnetSearch.exe"))
+    assert headless._addon_dir() == addon
+
+
+def test_addon_dir_missing_returns_none(tmp_path, monkeypatch):
+    """组件包目录不存在时必须如实返回 None，不能假装找到了。"""
+    from magent import headless
+
+    exe_dir = tmp_path / "MagnetSearch"
+    exe_dir.mkdir()
+    monkeypatch.setattr(headless.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(headless.sys, "executable", str(exe_dir / "MagnetSearch.exe"))
+    assert headless._addon_dir() is None
+
+
+def test_ensure_addon_on_path_inserts_and_is_idempotent(tmp_path, monkeypatch):
+    """组件包目录要插进 sys.path 最前面，且重复调用不能重复插入。"""
+    from magent import headless
+
+    exe_dir = tmp_path / "MagnetSearch"
+    exe_dir.mkdir()
+    addon = exe_dir / "headless_addon"
+    addon.mkdir()
+    monkeypatch.setattr(headless.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(headless.sys, "executable", str(exe_dir / "MagnetSearch.exe"))
+    original_path = list(headless.sys.path)
+    try:
+        headless._ensure_addon_on_path()
+        assert headless.sys.path[0] == str(addon)
+        headless._ensure_addon_on_path()
+        assert headless.sys.path.count(str(addon)) == 1, "重复调用不应重复插入"
+    finally:
+        headless.sys.path[:] = original_path
+
+
+def test_is_available_message_keeps_substring_for_frozen_addon_missing(monkeypatch):
+    """冻结模式缺组件包时的提示，必须仍含"未安装 playwright"子串。
+
+    真实约束：javdb_window.open_login() 用 `"未安装 playwright" in msg` 判断
+    "这是不可自动修复的情况，直接报错"，而不是像"只是缺 Chromium 内核"那样
+    自动触发下载。改措辞时如果把这个子串改没了，打包版用户点登录会从"清楚的
+    报错"退化成误触发一次注定失败的"自动下载"转圈。
+    """
+    from magent import headless
+
+    monkeypatch.setattr(headless.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(headless, "_ensure_addon_on_path", lambda: None)
+    monkeypatch.setitem(headless.sys.modules, "playwright", None)  # 强制 import 失败
+    ok, msg = headless.is_available()
+    assert ok is False
+    assert "未安装 playwright" in msg
 
 
 # ---------- 登录流程相关的假对象 ----------

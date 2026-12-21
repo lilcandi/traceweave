@@ -45,7 +45,34 @@ def _pin_browsers_path() -> None:
         os.environ["PLAYWRIGHT_BROWSERS_PATH"] = os.path.join(local, "ms-playwright")
 
 
+def _addon_dir() -> Path | None:
+    """打包版「无头浏览器组件包」目录（主 exe 旁边的 headless_addon 文件夹）。
+
+    v2.0 瘦身：主 UI exe 不再内置 playwright（约省 100MB）。需要 JavDB 登录/
+    无头浏览器模式的用户，另外下载 headless_addon 组件包解压到这里即可；
+    源码模式不需要这一步（系统环境里 `pip install playwright` 即可）。
+    """
+    if not getattr(sys, "frozen", False):
+        return None
+    d = Path(sys.executable).resolve().parent / "headless_addon"
+    return d if d.is_dir() else None
+
+
+def _ensure_addon_on_path() -> None:
+    """若组件包目录存在且尚未加入 sys.path，插到最前面，使里面的 playwright 可被 import。
+
+    必须在每个 `import playwright` / `from playwright...` 之前调用——懒加载意味着
+    这些 import 散落在各函数里，不能只在模块加载时调一次就当作一劳永逸。
+    """
+    d = _addon_dir()
+    if d is not None:
+        p = str(d)
+        if p not in sys.path:
+            sys.path.insert(0, p)
+
+
 _pin_browsers_path()
+_ensure_addon_on_path()
 
 
 def _profile_dir() -> str:
@@ -61,9 +88,16 @@ def session_available() -> bool:
 
 def is_available() -> tuple[bool, str]:
     """返回 (是否可用, 原因说明)。"""
+    _ensure_addon_on_path()
     try:
         import playwright  # noqa: F401
     except ImportError:
+        if getattr(sys, "frozen", False):
+            # 保留「未安装 playwright」前缀：javdb_window.open_login() 靠这个
+            # 子串判断「不可自动修复，直接报错」，改措辞时别把子串改没了。
+            return False, ("未安装 playwright（缺少无头浏览器组件包，请下载 "
+                           "MagnetSearch-headless-addon 解压到程序目录的 "
+                           "headless_addon 文件夹）")
         return False, "未安装 playwright（pip install playwright）"
     if _chromium_paths():
         return True, "就绪"
@@ -83,10 +117,14 @@ def ensure_browser_async(on_done) -> threading.Thread:
     """后台安装 Chromium 内核；on_done(ok: bool, msg: str) 在子线程回调。"""
 
     def _run():
+        _ensure_addon_on_path()
         try:
             import playwright  # noqa: F401
         except ImportError:
-            on_done(False, "未安装 playwright，请先: pip install playwright")
+            if getattr(sys, "frozen", False):
+                on_done(False, "未检测到无头浏览器组件包，请下载 headless_addon 解压到程序目录")
+            else:
+                on_done(False, "未安装 playwright，请先: pip install playwright")
             return
         if _chromium_paths():
             on_done(True, "Chromium 内核已就绪")
@@ -142,6 +180,7 @@ def _task(url: str, timeout: float, wait_selector: str | None) -> str:
             pass
         _browser = None
     if _browser is None:
+        _ensure_addon_on_path()
         from playwright.sync_api import sync_playwright
         _pw = _pw or sync_playwright().start()
         _browser = _pw.chromium.launch(
@@ -210,6 +249,7 @@ def _ensure_pctx(headless: bool = True):
         except Exception:
             pass
         _pctx = None
+    _ensure_addon_on_path()
     from playwright.sync_api import sync_playwright
     if _pw is None:
         _pw = sync_playwright().start()

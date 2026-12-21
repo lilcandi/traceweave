@@ -686,3 +686,63 @@ git log 显示，§18 的「仍然待办」清单在 **同一天（2026-12-10）
   - 日志与可观测性：补日志落盘后，是否需要统一的错误上报/诊断导出，方便用户反馈问题。
   - 测试基线：172 个测试目前全部离线、跑在新库上；若架构调整涉及 storage schema，务必参照 §11 的教训先补「老库迁移」回归测试再动手。
 - **动手前的建议顺序**：先定版本边界（v2.0 到底包含哪些模块重构，哪些只是 polish），再逐项排优先级，避免一次性大改导致长期不可回滚。
+
+
+---
+
+## 20. v2.0 第一步：打包瘦身——playwright 改为可选组件包（2026-12-21）
+
+### 背景
+§19 候选优化方向第一项。UI exe 此前 ~224MB，playwright driver 占 ~103.5MB
+（主要是其内置的 node.exe ~92MB，用于驱动 Chromium 的同步 API 桥）。
+代码本来就按"选装"设计——`headless.py` 的 `import playwright` 全部包在
+try/except 里，`pyproject.toml` 也早把它标成 `[project.optional-dependencies] headless`，
+体积问题纯粹是因为 `MagnetSearch.spec` 的 `collect_all('playwright')` 把它硬塞进了主包。
+
+### 改动
+1. **`MagnetSearch.spec`**：移除 `collect_all('playwright')`，改成 `excludes=['playwright']`
+   （与 CLI spec 一致）。主 UI exe 不再内置 playwright。
+2. **`magent/headless.py`** 新增 `_addon_dir()` / `_ensure_addon_on_path()`：
+   - `_addon_dir()`：冻结模式下返回 `exe 所在目录/headless_addon`（存在才返回，否则 None）；
+     源码模式恒返回 None（不需要，系统环境里装好的 playwright 直接能用）。
+   - `_ensure_addon_on_path()`：若该目录存在且不在 `sys.path` 里，插到最前面。
+   - 在每个懒加载的 `import playwright` / `from playwright...` 前都插了这个调用
+     （`is_available()` / `ensure_browser_async._run()` / `_task()` / `_ensure_pctx()`），
+     因为这些 import 散落在各函数里，模块加载时调一次不够。
+   - `is_available()` 在冻结模式下 ImportError 的提示语改为指引下载组件包，但**保留了
+     "未安装 playwright"这个子串**——`ui/javdb_window.py:open_login()` 靠这个子串判断
+     "不可自动修复，直接报错"而不是误触发一次注定失败的"自动下载"，改措辞不能把判断逻辑带崩。
+3. **`run_ui.py`**：`--install-browser` 分支在 import playwright 前也调
+   `_ensure_addon_on_path()`，并把 `from playwright.__main__ import main` 包进
+   try/except，缺组件包时给出清晰的中文提示而不是裸 ImportError 堆栈。
+4. **新增 `build_headless_addon.py`**：`pip install --target dist/headless_addon playwright`
+   后打包成 `dist/MagnetSearch-headless-addon.zip`。不用再开一个 PyInstaller spec——
+   组件包只是个能被 `sys.path.insert` 的纯 Python 包目录，不需要生成可执行文件。
+5. **README.md**：更新「无头浏览器模式」与「打包为 exe」两节，说明新的两件套分发
+   （主程序 + 可选组件包）。
+
+### 分发方式的变化
+- 只用磁力搜索/字幕搜索/JavDB 浏览（不登录）的用户：体验不受影响，主 exe 更小。
+- 要用 JavDB 登录 / BTSOW 等无头浏览器模式的用户：额外下载
+  `MagnetSearch-headless-addon.zip`，解压出的 `headless_addon` 文件夹放到
+  `MagnetSearch.exe` 同级目录。Chromium 浏览器内核本身一直就是运行时按需下载到
+  `%LOCALAPPDATA%\ms-playwright`，与这次改动无关，体积不受影响。
+
+### 回归测试
+`tests/test_playwright_paths.py`：
+- 原 `test_ui_spec_still_collects_playwright`（断言"必须收集"）**替换**为
+  `test_ui_spec_excludes_playwright`（断言"必须排除"）——这是本次架构决策的直接反转，
+  旧测试的存在本身就是为了防止这次改动，必须同步改写而不是删掉了事。
+- 新增 `test_addon_dir_*`（目录探测：存在/不存在/非冻结）、
+  `test_ensure_addon_on_path_inserts_and_is_idempotent`（插入 sys.path 且不重复插入）、
+  `test_is_available_message_keeps_substring_for_frozen_addon_missing`（措辞子串不能被
+  优化掉，否则 UI 的分支判断会跟着错）。
+- 测试：**172 → 177 全绿**（纯离线，~8.8s）。
+
+### 尚未做（本次只完成瘦身本身，未实际构建验证体积）
+- 未实际跑一次 `PyInstaller --clean` 重新构建 exe 核对真实体积下降数字（预计
+  ~224MB → ~120MB 左右，libtorrent + PySide6 + curl_cffi），**下一次交接前应补上
+  这一步并把实测数字写回本节**。
+- 未实际跑 `build_headless_addon.py` 验证组件包能生成、解压后 JavDB 登录流程在
+  假冻结环境下真的能找到 playwright（参照 §10 "假冻结全流程"的验证方法）。
+- `.gitignore` 的 `dist/` 已忽略，`dist/MagnetSearch-headless-addon.zip` 不会被误提交。

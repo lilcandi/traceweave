@@ -7,9 +7,9 @@ binaries = []
 hiddenimports = []
 tmp_ret = collect_all('libtorrent')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-# JavDB 登录/无头浏览器模式需要 playwright Python 包（内核在 %LOCALAPPDATA%\ms-playwright）
-tmp_ret = collect_all('playwright')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+# v2.0 瘦身：playwright 不再内置（约省 100MB）。JavDB 登录/无头浏览器模式改由
+# 可选的 headless_addon 组件包提供（见 build_headless_addon.py），运行时
+# headless._ensure_addon_on_path() 会把它插进 sys.path。
 
 
 a = Analysis(
@@ -21,7 +21,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['playwright'],  # 不再内置，见上方注释；由 headless_addon 组件包提供
     noarchive=False,
     optimize=0,
 )

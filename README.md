@@ -169,7 +169,11 @@ data/               # 运行时生成：magnet.db / config.json / stats.json
 
 - 勾选后，老王磁力 / SkrBT / BTSOW 等 **JS 挑战型源站**改用 Playwright（Chromium 无头）真实渲染页面再解析
 - 懒加载设计：不开开关零开销；首次开启若缺内核，后台自动执行 `playwright install chromium`
-- 打包版已内置 playwright；内核存于 `%LOCALAPPDATA%\ms-playwright`，缺失时用 `MagnetSearch.exe --install-browser` 补装
+- **打包版 v2.0 起改为可选组件包**（瘦身约 100MB）：主程序不再内置 playwright；需要
+  JavDB 登录/无头浏览器模式的用户，另外下载 `MagnetSearch-headless-addon.zip`
+  （见 `build_headless_addon.py`），解压出的 `headless_addon` 文件夹放到
+  `MagnetSearch.exe` 同级目录即可，程序会自动识别；内核仍存于
+  `%LOCALAPPDATA%\ms-playwright`，缺失时用 `MagnetSearch.exe --install-browser` 补装
 - 现实预期：对纯 JS 门禁站点有效；对 Cloudflare turnstile 盾（如老王磁力当前状态）无头 Chromium 仍可能被拦，属业界共同难题
 - 源码模式需先安装：`pip install playwright && playwright install chromium`
 
@@ -186,19 +190,22 @@ data/               # 运行时生成：magnet.db / config.json / stats.json
 
 ## 打包为 exe（M3）
 
-项目已支持 PyInstaller 打包（产物在 `dist/`，数据目录自动切换到 `%LOCALAPPDATA%\magent`）。**请直接从仓库里的 spec 文件构建**——spec 已固化 playwright 的收集/排除配置（UI 收集 `collect_all('playwright')`，CLI `excludes=['playwright']`，均有测试锁定）：
+项目已支持 PyInstaller 打包（产物在 `dist/`，数据目录自动切换到 `%LOCALAPPDATA%\magent`）。**请直接从仓库里的 spec 文件构建**——两个 spec 都 `excludes=['playwright']`（均有测试锁定；v2.0 起 UI 也不再内置）：
 
 ```powershell
 python -m pip install pyinstaller
 python -m PyInstaller --noconfirm --clean MagnetSearch.spec
 python -m PyInstaller --noconfirm --clean MagnetSearch-cli.spec
+python build_headless_addon.py   # 可选：需要 JavDB 登录/无头浏览器模式才用得到
 ```
 
-> 若用命令行参数重新生成 spec，会覆盖掉 playwright 配置（UI 无头模式失效、CLI 白胖约 100MB）——生成后需手工补回：UI 加 `--collect-all playwright`，CLI 加 `--exclude-module playwright`，或直接还原仓库中的 spec。
+> 若用命令行参数重新生成 spec，会覆盖掉 excludes 配置（playwright 又被打进去，白胖约 100MB）——生成后需手工补回 `--exclude-module playwright`，或直接还原仓库中的 spec。
 
 - `dist/MagnetSearch/MagnetSearch.exe` —— 图形界面主程序（onedir，双击启动）
 - `dist/MagnetSearch-cli/MagnetSearch-cli.exe` —— 命令行工具
 - `dist/MagnetSearch-portable.zip` —— 便携分发包（两个程序 + 使用说明）
+- `dist/MagnetSearch-headless-addon.zip` —— **可选**组件包：要用 JavDB 登录/无头浏览器模式才需要，
+  解压出的 `headless_addon` 文件夹放到 `MagnetSearch.exe` 同级目录即可
 
 说明：UI 内嵌爬虫管线（线程方式），exe 内无 Python 解释器可调，`python -m` 子进程方案仅存在于源码模式。注意 onedir 版不可单独移动 exe，需整个文件夹一起分发；Windows Defender 对未签名 PyInstaller 程序偶有误报，属正常现象，代码签名证书为 M3 待办。
 
