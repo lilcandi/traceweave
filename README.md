@@ -1,9 +1,13 @@
-# MagnetSearch —— 本地磁力链接搜索引擎
+# 蛛丝马迹 · TraceWeave
 
-> 索引 DHT 网络中的磁力链接元数据（infohash / 文件名 / 大小），并内置基于 libtorrent 的
-> 下载引擎支持直接下载磁力（BT）链接；ed2k 链接提供搜索与一键转交外部客户端
-> （eMule/aMule）下载。
-> 所有数据存储于本地 SQLite，无遥测、无账号、无第三方 API。
+> **沿蛛丝马迹，织出互联网全貌。 / Weave the web. Trace every clue.**
+>
+> 蛛丝马迹是一款面向互联网信息挖掘的开源桌面工具。它像一张会思考的蜘蛛网，
+> 从网页、站点、索引与公开数据源中沿线索追踪、横向扩展、交叉验证，把分散的
+> 页面、文件、链接与磁力信息串成可检索的知识脉络。
+>
+> v3.0 起在原有磁力搜索与下载能力之上，向「广泛、深度、多维度」的信息检索平台演进。
+> 所有数据存储于本地 SQLite，无遥测、无账号。
 
 ## 功能
 
@@ -225,4 +229,4 @@ python -m pip install -r requirements-dev.txt
 python -m pytest tests/ -v
 ```
 
-路线图见 [TECH_DESIGN.md](TECH_DESIGN.md)（M2：完整 UI/标签/垃圾过滤；M3：进程隔离、IPv6、打包安装程序）。
+路线图见 [ROADMAP_v3.md](ROADMAP_v3.md)（v3.0 品牌重塑与多维检索平台演进）与 [TECH_DESIGN.md](TECH_DESIGN.md)（历史架构设计）。

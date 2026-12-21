@@ -1,4 +1,7 @@
-"""MagnetSearch 主窗口：搜索 / 结果管理 / 爬虫控制 / 导入导出。
+"""蛛丝马迹 / TraceWeave 主窗口：多维搜索 / 结果管理 / 爬虫控制 / 下载。
+
+v3.0 起产品定位为「互联网的蜘蛛网」：广泛、深度、多维度地检索与挖掘
+磁力、网页、文章、网站等信息。代码包名 magent 为历史兼容保留。
 
 爬虫管线以线程形式内嵌运行（打包 exe 后无 python 解释器可调，
 子进程方案仅在源码开发模式下有意义）。
@@ -306,9 +309,13 @@ class SettingsDialog(QDialog):
         # ---------- 界面与行为 ----------
         ui_tab = QWidget()
         ui_form = QFormLayout(ui_tab)
-        self.dark_cb = QCheckBox("黑白女仆主题（暗色）")
+        self.dark_cb = QCheckBox("深色主题（夜网）")
+        self.maid_greeting_cb = QCheckBox("经典女仆开场问候（v2 风格）")
+        self.maid_greeting_cb.setChecked(bool(cfg.get("maid_greeting", False)))
+        self.maid_greeting_cb.setToolTip("开启后启动时显示 v2 的「主人欢迎回来」问候语；默认关闭")
         self.dark_cb.setChecked(bool(cfg.get("dark_theme", True)))
         ui_form.addRow("界面主题", self.dark_cb)
+        ui_form.addRow("怀旧选项", self.maid_greeting_cb)
         tabs.addTab(ui_tab, "界面与行为")
 
         # ---------- 下载（v2.0 内置下载器） ----------
@@ -358,7 +365,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("🎀 MagnetSearch · 女仆的磁力搜索引擎")
+        self.setWindowTitle("🕸 蛛丝马迹 · TraceWeave — 互联网线索织网器")
         self.resize(1180, 640)
         self.cfg = config.load()
         self.storage = Storage(config.DB_PATH)
@@ -526,7 +533,7 @@ class MainWindow(QMainWindow):
         exp.clicked.connect(self.export_results)
         self.theme_btn = QPushButton("🌙 深色")
         self.theme_btn.setFixedWidth(88)
-        self.theme_btn.setToolTip("切换深色（黑丝）/浅色（白丝）主题")
+        self.theme_btn.setToolTip("切换深色（夜网）/ 浅色（昼网）主题")
         self.theme_btn.clicked.connect(self._toggle_theme)
         javdb_btn = QPushButton("JavDB")
         javdb_btn.setToolTip("番号搜索（需在设置里配置网络代理）")
@@ -1328,7 +1335,7 @@ class MainWindow(QMainWindow):
         config.save(self.cfg)
         theme.apply(QApplication.instance(), dark)
         self.theme_btn.setText("🌙 深色" if dark else "☀️ 浅色")
-        self.status.setText("已切换" + ("黑丝深色主题" if dark else "白丝浅色主题"))
+        self.status.setText("已切换" + ("夜网深色主题" if dark else "昼网浅色主题"))
 
     def _selected(self):
         idxs = sorted({i.row() for i in self.table.selectedIndexes()})
@@ -1658,6 +1665,7 @@ class MainWindow(QMainWindow):
                 "meta_timeout": dlg.timeout.value(),
                 "bep51_sampling": dlg.bep51_cb.isChecked(),
                 "dark_theme": dlg.dark_cb.isChecked(),
+                "maid_greeting": dlg.maid_greeting_cb.isChecked(),
                 "use_headless": dlg.headless_cb.isChecked(),
                 "health_check_on_startup": dlg.health_start_cb.isChecked(),
                 "proxy": dlg.proxy_edit.text().strip(),
@@ -1690,7 +1698,7 @@ def run() -> int:
     win = MainWindow()
     win.show()
 
-    # 开场特效：淡入 + 女仆问候
+    # 开场特效：淡入 + 状态问候（v3 产品化文案，旧女仆问候改为可选）
     from PySide6.QtCore import QPropertyAnimation, QEasingCurve
     anim = QPropertyAnimation(win, b"windowOpacity")
     anim.setDuration(420)
@@ -1698,6 +1706,9 @@ def run() -> int:
     anim.setEndValue(1.0)
     anim.setEasingCurve(QEasingCurve.OutCubic)
     anim.start(QPropertyAnimation.DeleteWhenStopped)
-    win.status.setText("主人，欢迎回来～ 已为您备好搜索，随时吩咐 ♡")
+    if cfg.get("maid_greeting", False):
+        win.status.setText("主人，欢迎回来～ 已为您备好搜索，随时吩咐 ♡")
+    else:
+        win.status.setText("🕸 蛛丝马迹已就绪 · 沿线索织网，发现互联网的另一面")
 
     return app.exec()

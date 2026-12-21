@@ -1,4 +1,8 @@
-"""「女仆」双主题：黑丝（深夜丝绒×缎带粉）与白丝（奶油白×樱粉）。
+"""「夜网 / 昼网」双主题：夜网（深夜丝绒×缎带粉）与昼网（奶油白×樱粉）。
+
+v3.0 品牌重塑：保留 v2 的黑粉/白粉视觉语言，仅将主题显示名从
+「黑丝 / 白丝」改为更贴合「蛛丝马迹」定位的「夜网 / 昼网」；
+配置键 dark_theme 保持不变，老用户配置零迁移。
 
 装饰语言：缎带渐变按钮、蕾丝虚线边、粉色缎带进度条、圆角卡片化面板。
 apply(app, dark=True) 应用深色，False 应用浅色。
@@ -170,7 +174,7 @@ QCheckBox::indicator {{
 }}
 QCheckBox::indicator:checked {{ background: {c['pink']}; border-color: {c['pink2']}; }}
 
-/* ── 状态栏：斜体女仆注记 ── */
+/* ── 状态栏：斜体注记 ── */
 QStatusBar {{ background: {c['surface2']}; color: {c['dim']}; border-top: 1px solid {c['border']}; }}
 QStatusBar::item {{ border: none; }}
 QStatusBar QLabel {{ background: transparent; color: {c['dim']}; font-style: italic; }}
@@ -194,5 +198,5 @@ QMessageBox QLabel {{ color: {c['text']}; }}
 
 
 def apply(app, dark: bool = True) -> None:
-    """dark=True 应用「黑丝」深色主题；False 应用「白丝」浅色主题。"""
+    """dark=True 应用「夜网」深色主题；False 应用「昼网」浅色主题。"""
     app.setStyleSheet(_qss(DARK if dark else LIGHT, dark))

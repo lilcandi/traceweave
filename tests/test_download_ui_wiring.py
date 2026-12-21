@@ -167,6 +167,7 @@ def test_open_settings_persists_download_fields(win, monkeypatch, tmp_path):
             self.timeout = _V(cfg["meta_timeout"])
             self.bep51_cb = _V(True)
             self.dark_cb = _V(cfg["dark_theme"])
+            self.maid_greeting_cb = _V(False)
             self.headless_cb = _V(False)
             self.health_start_cb = _V(True)
             self.proxy_edit = _V("")

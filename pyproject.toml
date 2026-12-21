@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "magent"
-version = "0.1.0"
-description = "本地磁力链接元数据搜索引擎"
+version = "3.0.0"
+description = "蛛丝马迹 / TraceWeave — 多维度互联网信息挖掘工具"
 readme = "README.md"
 requires-python = ">=3.10,<3.13"
 dependencies = [

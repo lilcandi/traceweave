@@ -33,7 +33,8 @@ DEFAULTS = {
     "web_timeout": 12,       # 网络搜索源单源超时（秒）
     "web_sources": {},       # 搜索源启停覆盖：{源id: True/False}
     "use_headless": True,   # 无头浏览器模式：绕过 JS 挑战型源站（需 playwright）
-    "dark_theme": True,      # 黑白女仆暗色主题
+    "dark_theme": True,      # 深色「夜网」主题（兼容旧配置键名）
+    "maid_greeting": False,  # v3.0 默认关闭旧版女仆开场问候；开启可恢复经典风格
     "proxy": "",             # 网络代理（如 http://127.0.0.1:7890），留空=直连
     "health_check_on_startup": True,  # 启动时自动检测源连通性（底部状态栏）
     "ui_state": {},          # 窗口几何/列宽/上次选择的源·类型·排序（自动保存）
