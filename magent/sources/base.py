@@ -5,6 +5,7 @@ import gzip
 import http.client
 import re
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -82,6 +83,30 @@ def _is_timeout(e: Exception) -> bool:
         return True
     reason = getattr(e, "reason", None)  # urllib 把超时包在 URLError.reason 里
     return isinstance(reason, TimeoutError) or "timed out" in str(reason).lower()
+
+
+# S-1：区分“真实 0 结果”与“网络不可达”。源适配器大多自己 try/except
+# 把连接失败/超时吞成 []，调用方（_web_search）看不到异常；这里用线程
+# 本地变量在 http_get_bytes 真正命中网络层异常时记一笔，调用方在“同一
+# 线程”里读取（见 main_window._call_bounded 的注释）。
+_net_err_local = threading.local()
+
+
+def reset_network_error_flag() -> None:
+    """清空当前线程的“命中过网络层异常”标志位（调用方在发起单源请求前复位）。"""
+    _net_err_local.hit = False
+
+
+def mark_network_error() -> None:
+    """标记当前线程本轮请求命中过网络层异常（连接被拒/DNS失败/超时/协议错误等）。"""
+    _net_err_local.hit = True
+
+
+def pop_network_error_flag() -> bool:
+    """读取并清空当前线程的标志位。"""
+    hit = getattr(_net_err_local, "hit", False)
+    _net_err_local.hit = False
+    return hit
 
 
 def _open(req: urllib.request.Request, timeout: float, proxy: str | None = None):
@@ -172,6 +197,7 @@ class SearchSource:
     id: str = ""
     name: str = ""
     enabled_by_default: bool = True
+    need_proxy: bool = False   # S-6：该源在当前网络环境下是否需要代理才能连通
     site_url: str = ""         # 站点首页（健康检查/浏览器打开用）
     probe_url: str = ""        # 健康检查探测地址
     probe_marker: str = ""     # 探测页应包含的标记（空=只看 HTTP 200）
@@ -255,6 +281,7 @@ class SearchSource:
                 # IncompleteRead/BadStatusLine 等协议层异常归一化为 OSError，
                 # 调用方只需捕 (ValueError, OSError)
                 last_err = OSError(f"HTTP protocol error: {e}")
+        mark_network_error()   # S-1：本次请求确认命中网络层异常，再抛给调用方
         raise last_err  # type: ignore[misc]
 
 

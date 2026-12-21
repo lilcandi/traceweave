@@ -81,6 +81,7 @@ class YtsSource(SearchSource):
     id = "yts"
     name = "YTS 电影"
     enabled_by_default = True
+    need_proxy = True  # S-6: README 实测结论——不挂代理连不通
     site_url = "https://yts.mx"
     probe_url = "https://yts.mx/api/v2/list_movies.json?limit=1"
     probe_marker = "movies"

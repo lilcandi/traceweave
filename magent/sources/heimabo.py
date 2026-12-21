@@ -92,6 +92,7 @@ class HeimaSource(SearchSource):
     id = "heimabo"
     name = "黑马磁力"
     enabled_by_default = True
+    need_proxy = False  # S-6: README 实测结论——不挂代理可直连
     site_url = "https://heimabo.top"
     probe_url = "https://heimabo.top/"
     probe_marker = "黑马磁力"

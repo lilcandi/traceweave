@@ -89,6 +89,7 @@ class BitsearchSource(SearchSource):
     id = "bitsearch"
     name = "Bitsearch"
     enabled_by_default = True
+    need_proxy = True  # S-6: README 实测结论——不挂代理连不通
     site_url = "https://bitsearch.eu"
     probe_url = "https://bitsearch.eu/search?q=test"
     probe_marker = "Bitsearch"

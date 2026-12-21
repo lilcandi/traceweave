@@ -65,6 +65,7 @@ class WujiSource(SearchSource):
     id = "0cili"
     name = "无极磁链"
     enabled_by_default = True
+    need_proxy = False  # S-6: README 实测结论——不挂代理可直连
     domains = DOMAINS
     probe_url = "https://0cili.org/search?q=test"
     probe_marker = "result-title"

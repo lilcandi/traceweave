@@ -30,9 +30,17 @@ def is_enabled(source, cfg: dict) -> bool:
 
 
 def select(cfg: dict, key: str) -> list:
-    """key: all=全部启用源 / local=仅本地 / 其他=指定源 id（无视启停开关）。"""
+    """key: all=全部启用源 / local=仅本地 / 其他=指定源 id（无视启停开关）。
+
+    S-6：“全部源”聚合时，若源声明 need_proxy=True 且当前未配置代理，
+    从默认聚合里排除——避免“状态栏显示 9 个源在搜，实际只有 3 个连得通”
+    的落差；用户仍可在源下拉框里单独选中该源（走下面按 id 精确匹配的
+    分支，不受这条过滤影响）。
+    """
     if key == LOCAL:
         return []
     if key == ALL:
-        return [s for s in SOURCES if is_enabled(s, cfg)]
+        proxy = (cfg.get("proxy") or "").strip()
+        return [s for s in SOURCES if is_enabled(s, cfg)
+                and not (getattr(s, "need_proxy", False) and not proxy)]
     return [s for s in SOURCES if s.id == key]

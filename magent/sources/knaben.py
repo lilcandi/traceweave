@@ -67,6 +67,7 @@ class KnabenSource(SearchSource):
     id = "knaben"
     name = "Knaben"
     enabled_by_default = True
+    need_proxy = True  # S-6: README 实测结论——不挂代理连不通
     site_url = "https://knaben.org"
     probe_url = "https://knaben.org/"
     probe_marker = "Knaben"

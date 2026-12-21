@@ -32,6 +32,7 @@ class ApibaySource(SearchSource):
     id = "apibay"
     name = "海盗湾 (TPB)"
     enabled_by_default = True
+    need_proxy = False  # S-6: README 实测结论——不挂代理可直连
     probe_url = "https://apibay.org/q.php?q=test"
     probe_marker = '"name"'
     site_url = "https://thepiratebay.org"

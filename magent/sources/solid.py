@@ -64,6 +64,7 @@ class SolidTorrentsSource(SearchSource):
     id = "solid"
     name = "Solid Torrents"
     enabled_by_default = True
+    need_proxy = True  # S-6: README 实测结论——不挂代理连不通
     site_url = "https://solidtorrents.to"
     probe_url = "https://solidtorrents.to/api/v1/search?q=ubuntu"
     probe_marker = "results"

@@ -33,6 +33,7 @@ class DmhySource(SearchSource):
     id = "dmhy"
     name = "動漫花園"
     enabled_by_default = True
+    need_proxy = True  # S-6: README 实测结论——不挂代理连不通
     probe_url = "https://share.dmhy.org/topics/rss/rss.xml?keyword=test"
     probe_marker = "<rss"
     site_url = "https://share.dmhy.org"

@@ -23,6 +23,7 @@ class NyaaSource(SearchSource):
     id = "nyaa"
     name = "Nyaa (动漫)"
     enabled_by_default = True
+    need_proxy = True  # S-6: README 实测结论——不挂代理连不通
     probe_url = "https://nyaa.si/?page=rss&q=test"
     probe_marker = "<rss"
     site_url = "https://nyaa.si"
