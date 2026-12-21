@@ -25,6 +25,7 @@ import json
 import os
 import socket
 import struct
+import sys
 import threading
 import time
 import urllib.request
@@ -71,6 +72,32 @@ DEFAULT_SERVERS = [
 ]
 
 _CLIENT_HASH = os.urandom(16)  # 进程级固定客户端标识
+
+
+# ---------- 外部客户端探测（第二阶段：ed2k 转交 eMule/aMule，不自研协议栈） ----------
+
+def has_ed2k_handler() -> bool:
+    """探测本机是否已关联 ed2k:// 协议（eMule 安装后通常会注册该协议）。
+
+    结论见 RESEARCH_v2_builtin_downloader.md §2：没有成熟可内置的开源 ed2k
+    下载库，本软件不自研文件传输协议，只负责检测 + 转交。
+    当前仅 Windows 下读注册表 HKCU/HKCR\\ed2k 判断；其他平台没有低成本的
+    通用探测方式，保守返回 True，交给 QDesktopServices.openUrl 的返回值
+    兜底判断是否真的打开成功。
+    """
+    if sys.platform != "win32":
+        return True
+    try:
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r"ed2k\shell\open\command"):
+                return True
+        except OSError:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r"Software\Classes\ed2k\shell\open\command"):
+                return True
+    except OSError:
+        return False
 
 
 # ---------- 帧与标签 ----------

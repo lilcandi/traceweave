@@ -5,13 +5,15 @@
 """
 from __future__ import annotations
 
+import os
+import sys
 from concurrent.futures import ThreadPoolExecutor
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QUrl, Qt, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton,
-    QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
+    QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .. import ed2k
@@ -119,8 +121,12 @@ class Ed2kWindow(QDialog):
         copy = QPushButton("📋 复制 ed2k 链接")
         copy.setObjectName("primaryBtn")
         copy.clicked.connect(self._copy_selected)
+        open_ext = QPushButton("📂 用 eMule/aMule 打开")
+        open_ext.setToolTip("转交本机已关联 ed2k:// 协议的客户端（通常是已安装的 eMule/aMule）下载")
+        open_ext.clicked.connect(self._open_selected_external)
         row = QHBoxLayout()
         row.addStretch(1)
+        row.addWidget(open_ext)
         row.addWidget(copy)
         dv.addLayout(row)
         splitter.addWidget(d)
@@ -218,6 +224,46 @@ class Ed2kWindow(QDialog):
         link = ed2k.ed2k_link(r["name"], r["size"], r["hash"])
         QGuiApplication.clipboard().setText(link)
         self.status.setText(f"已复制 ed2k 链接: {r['name'][:50]}")
+
+    def _open_selected_external(self) -> None:
+        """第二阶段方案（见 RESEARCH_v2_builtin_downloader.md §2.3）：不自研 ed2k
+        文件传输协议，检测本机是否关联 ed2k:// 协议，有就转交系统默认客户端
+        （通常是已安装的 eMule/aMule），没有则给出友好提示而不是报错崩溃。
+        """
+        r = self._selected()
+        if not r:
+            self.status.setText("先选中一条结果")
+            return
+        link = ed2k.ed2k_link(r["name"], r["size"], r["hash"])
+        if not ed2k.has_ed2k_handler():
+            QMessageBox.information(
+                self, "未检测到 ed2k 客户端",
+                "未检测到本机已关联 ed2k:// 协议的客户端。\n"
+                "请先安装 eMule 或 aMule 后再试；也可以点击「复制 ed2k 链接」，"
+                "手动粘贴到下载工具中。")
+            return
+        if not self._open_url_raw(link):
+            QMessageBox.warning(
+                self, "打开失败",
+                "未能把链接转交给系统默认的 ed2k 客户端，请改用「复制 ed2k 链接」。")
+            return
+        self.status.setText(f"已交给 eMule/aMule 打开: {r['name'][:50]}")
+
+    @staticmethod
+    def _open_url_raw(link: str) -> bool:
+        """ed2k:// 链接用 `|` 分隔字段，QUrl 的严格解析会把它判定为非法 URL
+        （实测 QUrl("ed2k://|file|...").toString() 直接返回空串），导致
+        QDesktopServices.openUrl 静默打开失败。Windows 下改用 os.startfile
+        做 ShellExecute——与系统注册的协议处理器直接交互，不经过 QUrl 的合法性
+        校验；其他平台仍走 QDesktopServices（没有 | 这类问题的链接则两者等价）。
+        """
+        if sys.platform == "win32":
+            try:
+                os.startfile(link)  # noqa: S606 —— 链接是本程序自己构造的 ed2k 搜索结果
+                return True
+            except OSError:
+                return False
+        return bool(QDesktopServices.openUrl(QUrl(link)))
 
     def closeEvent(self, event) -> None:
         self._pool.shutdown(wait=False, cancel_futures=True)

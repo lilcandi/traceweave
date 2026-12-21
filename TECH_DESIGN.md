@@ -38,7 +38,7 @@
 设计要点：
 
 1. **DB 即队列**：爬虫发现 infohash 直接落库（`metadata_at IS NULL` 即待抓取），元数据线程轮询取活。进程崩溃不丢数据，无需额外消息中间件。
-2. **UI 与爬虫进程隔离**：UI 以子进程方式启动 `crawl`，崩溃互不影响；界面轮询 `data/stats.json`（2s）与 SQLite 获取实时状态。
+2. **UI 与爬虫线程模型（2026-12 修正）**：实际代码中 `Pipeline` 是在 UI 进程内直接以三线程方式启停（`main_window.toggle_crawler()` 直接 new 一个 `Pipeline` 实例并 `start()`），**并非独立子进程**——这意味着 libtorrent 原生扩展一旦崩溃会连带拖垮 UI；界面轮询 `data/stats.json`（2s）与 SQLite 获取实时状态这部分属实。真正的子进程隔离（收窄为仅 `MetadataWorker` 一个组件 + supervisor 重启监督）评估后本轮 v2.0 暂不实施，留作 M3 按触发条件（如实测遇到崩溃问题）再做，详见 `RESEARCH_v2_pipeline.md`/`PROPOSAL_v2.md`。
 3. **线程内连接**：SQLite 每线程独立连接（WAL 模式 + busy_timeout），读写互不阻塞。
 4. **刻意不用 asyncio**：Windows Proactor 事件循环在 UDP 高收发负载下 timer 会被 I/O 完成事件提前唤醒（实测 `asyncio.sleep(6.7ms)` 平均 0.009ms 即返回，限速失效 47000 包/秒）。改用阻塞 socket + `select` 超时门控 + 墙时钟节拍，行为可预测。
 

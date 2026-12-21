@@ -18,6 +18,7 @@ DB_PATH = DATA_DIR / "magnet.db"
 CONFIG_PATH = DATA_DIR / "config.json"
 STATS_PATH = DATA_DIR / "stats.json"
 META_TMP_DIR = DATA_DIR / "meta_tmp"
+DOWNLOAD_DIR = DATA_DIR / "downloads"  # 磁力/BT 内置下载器默认保存目录（v2.0）
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 
 DEFAULTS = {
@@ -35,12 +36,16 @@ DEFAULTS = {
     "proxy": "",             # 网络代理（如 http://127.0.0.1:7890），留空=直连
     "health_check_on_startup": True,  # 启动时自动检测源连通性（底部状态栏）
     "ui_state": {},          # 窗口几何/列宽/上次选择的源·类型·排序（自动保存）
+    "download_dir": "",      # 下载保存目录；留空=默认 DOWNLOAD_DIR（打包版 %LOCALAPPDATA%\\magent\\downloads）
+    "download_max_concurrent": 3,       # 内置下载器同时下载任务数上限
+    "download_seed_after_done": False,  # 下载完成后是否继续做种（默认关闭）
 }
 
 
 def ensure_dirs() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     META_TMP_DIR.mkdir(parents=True, exist_ok=True)
+    DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def load() -> dict:

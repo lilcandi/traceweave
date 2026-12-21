@@ -351,3 +351,114 @@ def test_ed2k_window_passes_filters(qapp, monkeypatch):
     w.do_search()
     assert "无效" in w.status.text()
     w.close()
+
+
+# ---------- 外部客户端探测与转交（v2.0 第二阶段） ----------
+
+def test_has_ed2k_handler_non_windows_defaults_true(monkeypatch):
+    """非 Windows 没有低成本的通用探测方式，保守返回 True。"""
+    monkeypatch.setattr(ed2k.sys, "platform", "linux")
+    assert ed2k.has_ed2k_handler() is True
+
+
+class _FakeKeyCtx:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_has_ed2k_handler_windows_installed(monkeypatch):
+    """Windows 下 HKCR\\ed2k\\shell\\open\\command 存在即判定已关联。"""
+    import sys as _sys
+    import types as _types
+
+    monkeypatch.setattr(ed2k.sys, "platform", "win32")
+
+    def _open_key(root, path):
+        if root == "HKCR" and path == r"ed2k\shell\open\command":
+            return _FakeKeyCtx()
+        raise OSError("not found")
+
+    fake_winreg = _types.SimpleNamespace(
+        HKEY_CLASSES_ROOT="HKCR", HKEY_CURRENT_USER="HKCU", OpenKey=_open_key)
+    monkeypatch.setitem(_sys.modules, "winreg", fake_winreg)
+    assert ed2k.has_ed2k_handler() is True
+
+
+def test_has_ed2k_handler_windows_not_installed(monkeypatch):
+    """两个注册表位置都探测不到时返回 False（而不是抛异常）。"""
+    import sys as _sys
+    import types as _types
+
+    monkeypatch.setattr(ed2k.sys, "platform", "win32")
+
+    def _open_key(root, path):
+        raise OSError("not found")
+
+    fake_winreg = _types.SimpleNamespace(
+        HKEY_CLASSES_ROOT="HKCR", HKEY_CURRENT_USER="HKCU", OpenKey=_open_key)
+    monkeypatch.setitem(_sys.modules, "winreg", fake_winreg)
+    assert ed2k.has_ed2k_handler() is False
+
+
+def test_open_selected_external_prompts_when_no_handler(qapp, monkeypatch):
+    """未检测到客户端时给出友好提示，而不是直接尝试打开或报错崩溃。"""
+    from magent.ui import ed2k_window as ew
+    from magent.ui.ed2k_window import Ed2kWindow
+
+    w = Ed2kWindow()
+    fake = [{"hash": "a" * 32, "name": "测试.mkv", "size": 123,
+             "type": "", "sources": 1, "complete": 0, "server": "s"}]
+    w._token += 1
+    w._on_done(w._token, fake, "")
+    w.table.selectRow(0)
+
+    monkeypatch.setattr(ew.ed2k, "has_ed2k_handler", lambda: False)
+    shown = {}
+    monkeypatch.setattr(
+        ew.QMessageBox, "information",
+        lambda *a, **k: shown.setdefault("called", True))
+    opened = {}
+    monkeypatch.setattr(
+        ew.os, "startfile",
+        lambda *a, **k: opened.setdefault("called", True))
+    w._open_selected_external()
+    assert shown.get("called") is True
+    assert "called" not in opened   # 没有客户端就不该尝试打开
+    w.close()
+
+
+def test_open_selected_external_opens_when_handler_present(qapp, monkeypatch):
+    """检测到客户端时转交 ed2k:// 链接给系统默认处理方式。"""
+    from magent.ui import ed2k_window as ew
+    from magent.ui.ed2k_window import Ed2kWindow
+
+    w = Ed2kWindow()
+    fake = [{"hash": "b" * 32, "name": "测试2.mkv", "size": 456,
+             "type": "", "sources": 2, "complete": 1, "server": "s"}]
+    w._token += 1
+    w._on_done(w._token, fake, "")
+    w.table.selectRow(0)
+
+    monkeypatch.setattr(ew.ed2k, "has_ed2k_handler", lambda: True)
+    monkeypatch.setattr(ew.sys, "platform", "win32")
+    opened = {}
+
+    def fake_startfile(link):
+        opened["link"] = link
+    monkeypatch.setattr(ew.os, "startfile", fake_startfile)
+    w._open_selected_external()
+    assert "ed2k://|file|" in opened["link"]
+    assert "已交给 eMule/aMule 打开" in w.status.text()
+    w.close()
+
+
+def test_open_selected_external_no_selection_shows_hint(qapp):
+    from magent.ui.ed2k_window import Ed2kWindow
+
+    w = Ed2kWindow()
+    w._open_selected_external()
+    assert "先选中" in w.status.text()
+    w.close()
