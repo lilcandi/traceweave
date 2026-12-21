@@ -21,16 +21,21 @@ from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QPixmap, QShor
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
-    QProgressBar, QPushButton, QSpinBox, QSplitter,
-    QTableView, QToolButton,
+    QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter,
+    QTableView, QTabWidget, QToolButton,
     QVBoxLayout, QWidget,
 )
 
-from .. import config, health, magnet, sources, thumbs, theme
+from .. import config, downloader, health, magnet, sources, thumbs, theme
 from .. import headless as headless_mod
 from ..pipeline import Pipeline
-from ..sources.base import set_proxy as set_network_proxy
+from ..sources.base import (
+    pop_network_error_flag,
+    reset_network_error_flag,
+    set_proxy as set_network_proxy,
+)
 from ..storage import Storage, TYPE_FILTERS
+from .download_dialog import DownloadDialog
 from .ed2k_window import Ed2kWindow
 from .health_dialog import HealthDialog
 from .javdb_window import JavdbWindow
@@ -46,6 +51,9 @@ FAV_KEY = "__fav__"     # 源下拉框里的「收藏夹」
 CRAWL_INTERVAL_MS = 2000
 SRC_COOLDOWN_SEC = 300  # 连续失败源暂停参与的冷却时长
 SRC_HARD_GRACE = 10.0   # 单源硬超时 = web_timeout + 该值（多镜像轮询的兜底）
+# S-1：搜索结果的 err 字段里用这个前缀标记“命中过网络层异常”（即便源内部
+# try/except 把它吞成了空列表、没有向上抛异常），与真正的空 err 串区分开
+_NET_UNREACHABLE_MARK = "__NET_UNREACHABLE__"
 
 log = logging.getLogger(__name__)
 
@@ -184,39 +192,78 @@ def time_str(ts: int) -> str:
     return _t.strftime("%Y-%m-%d", _t.localtime(ts)) if ts else ""
 
 
-def _call_bounded(fn, timeout: float):
+def _call_bounded(fn, timeout: float, result_holder: dict | None = None):
     """在独立守护线程里执行 fn，超过 timeout 就放弃等待。
 
     urllib 的 timeout 只覆盖 socket 读写：DNS 解析、多个镜像域轮换和
     两段式详情串行抓取都不受它约束。实测被黑洞的源（btsow）能把一次
     search 拖到 60s 以上，界面「搜索中 源 n/11」长时间不结束。
     线程无法强杀，这里只是不再等它；调用方按失败熔断，不会重复踩坑。
+
+    S-1：result_holder（可选）回传“本次调用是否命中过网络层异常”——
+    该标志位是线程本地变量，必须在真正发起网络请求的这个独立线程里
+    读取才有意义，调用方线程读不到，所以通过这个共享 box 透传。
     """
     box: dict = {}
     done = threading.Event()
 
     def _run():
+        reset_network_error_flag()
         try:
             box["value"] = fn()
         except Exception as e:   # 源适配器的异常要原样带回调用方统计
             box["error"] = e
         finally:
+            box["net_err"] = pop_network_error_flag()
             done.set()
 
     threading.Thread(target=_run, name="src-call", daemon=True).start()
     if not done.wait(timeout):
         raise TimeoutError(f"源响应超过 {timeout:.0f}s，已放弃")
+    if result_holder is not None:
+        result_holder["net_err"] = box.get("net_err", False)
     if "error" in box:
         raise box["error"]
     return box.get("value")
 
 
 class SettingsDialog(QDialog):
+    """UI-1：原先一条 QFormLayout 把 DHT 参数/网络/界面/12 个源开关全堆在一起，
+    源开关还要重复 12 次相同的"网络搜索源"行标签——改成四个分区 Tab，
+    源开关单独放进一个可滚动列表，不再逐行重复标签。
+    """
+
     def __init__(self, cfg: dict, parent=None):
         super().__init__(parent)
         self.setWindowTitle("设置（保存后下次启动爬虫生效）")
         self.cfg = cfg
-        form = QFormLayout(self)
+        self.resize(460, 420)
+        root = QVBoxLayout(self)
+
+        tabs = QTabWidget()
+        root.addWidget(tabs, 1)
+
+        # ---------- 网络与代理 ----------
+        net_tab = QWidget()
+        net_form = QFormLayout(net_tab)
+        self.proxy_edit = QLineEdit(cfg.get("proxy", ""),
+                                    placeholderText="留空=直连；如 http://127.0.0.1:7890")
+        net_form.addRow("网络代理（被墙源站走此代理）", self.proxy_edit)
+        self.headless_cb = QCheckBox("启用无头浏览器渲染（BTSOW 等 JS 站点必需）")
+        self.headless_cb.setChecked(bool(cfg.get("use_headless")))
+        self.headless_cb.setToolTip(
+            "开启后，BTSOW 等依赖 JavaScript 渲染的站点改用浏览器内核抓取"
+            "（较慢但能出结果）；关闭则仅走普通 HTTP。")
+        net_form.addRow("无头浏览器", self.headless_cb)
+        self.health_start_cb = QCheckBox("启动时自动检测源连通性（底部状态栏）")
+        self.health_start_cb.setChecked(bool(cfg.get("health_check_on_startup", True)))
+        self.health_start_cb.setToolTip("关闭后可在底部状态栏点「重试」手动检测")
+        net_form.addRow("源状态检测", self.health_start_cb)
+        tabs.addTab(net_tab, "网络与代理")
+
+        # ---------- DHT 引擎参数 ----------
+        dht_tab = QWidget()
+        dht_form = QFormLayout(dht_tab)
         self.port = QSpinBox(); self.port.setRange(0, 65535)
         self.port.setValue(int(cfg["dht_port"]))
         self.pps = QSpinBox(); self.pps.setRange(0, 2000)
@@ -225,36 +272,74 @@ class SettingsDialog(QDialog):
         self.conc.setValue(int(cfg["meta_concurrency"]))
         self.timeout = QSpinBox(); self.timeout.setRange(10, 600)
         self.timeout.setValue(int(cfg["meta_timeout"]))
-        form.addRow("DHT 端口（0=随机）", self.port)
-        form.addRow("主动发包速率（包/秒）", self.pps)
-        form.addRow("元数据并发数", self.conc)
-        form.addRow("元数据超时（秒）", self.timeout)
-        self.dark_cb = QCheckBox("黑白女仆主题（暗色）")
-        self.dark_cb.setChecked(bool(cfg.get("dark_theme", True)))
-        form.addRow("界面主题", self.dark_cb)
-        self.headless_cb = QCheckBox("启用无头浏览器渲染（BTSOW 等 JS 站点必需）")
-        self.headless_cb.setChecked(bool(cfg.get("use_headless")))
-        self.headless_cb.setToolTip(
-            "开启后，BTSOW 等依赖 JavaScript 渲染的站点改用浏览器内核抓取"
-            "（较慢但能出结果）；关闭则仅走普通 HTTP。")
-        form.addRow("无头浏览器", self.headless_cb)
-        self.health_start_cb = QCheckBox("启动时自动检测源连通性（底部状态栏）")
-        self.health_start_cb.setChecked(bool(cfg.get("health_check_on_startup", True)))
-        self.health_start_cb.setToolTip("关闭后可在底部状态栏点「重试」手动检测")
-        form.addRow("源状态检测", self.health_start_cb)
-        self.proxy_edit = QLineEdit(cfg.get("proxy", ""),
-                                    placeholderText="留空=直连；如 http://127.0.0.1:7890")
-        form.addRow("网络代理（被墙源站走此代理）", self.proxy_edit)
+        dht_form.addRow("DHT 端口（0=随机）", self.port)
+        dht_form.addRow("主动发包速率（包/秒）", self.pps)
+        dht_form.addRow("元数据并发数", self.conc)
+        dht_form.addRow("元数据超时（秒）", self.timeout)
+        tabs.addTab(dht_tab, "DHT 引擎参数")
+
+        # ---------- 搜索源开关 ----------
+        src_tab = QWidget()
+        src_v = QVBoxLayout(src_tab)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        src_list_widget = QWidget()
+        src_list_v = QVBoxLayout(src_list_widget)
         self.src_checks: list[tuple[str, QCheckBox]] = []
         for s in sources.SOURCES:
-            cb = QCheckBox(f"{s.name}（{s.id}）")
+            label = f"{s.name}（{s.id}）" + ("　需代理" if getattr(s, "need_proxy", False) else "")
+            cb = QCheckBox(label)
             cb.setChecked(bool(cfg.get("web_sources", {}).get(s.id, s.enabled_by_default)))
             self.src_checks.append((s.id, cb))
-            form.addRow("网络搜索源", cb)
+            src_list_v.addWidget(cb)
+        src_list_v.addStretch(1)
+        scroll.setWidget(src_list_widget)
+        src_v.addWidget(scroll)
+        tabs.addTab(src_tab, f"搜索源开关（{len(sources.SOURCES)} 个）")
+
+        # ---------- 界面与行为 ----------
+        ui_tab = QWidget()
+        ui_form = QFormLayout(ui_tab)
+        self.dark_cb = QCheckBox("黑白女仆主题（暗色）")
+        self.dark_cb.setChecked(bool(cfg.get("dark_theme", True)))
+        ui_form.addRow("界面主题", self.dark_cb)
+        tabs.addTab(ui_tab, "界面与行为")
+
+        # ---------- 下载（v2.0 内置下载器） ----------
+        dl_tab = QWidget()
+        dl_form = QFormLayout(dl_tab)
+        default_dl_dir = str(config.DOWNLOAD_DIR)
+        dl_dir_row = QWidget()
+        dl_dir_h = QHBoxLayout(dl_dir_row)
+        dl_dir_h.setContentsMargins(0, 0, 0, 0)
+        self.download_dir_edit = QLineEdit(
+            cfg.get("download_dir", ""),
+            placeholderText=f"留空=默认 {default_dl_dir}")
+        dl_browse_btn = QPushButton("浏览…")
+
+        def _browse_download_dir() -> None:
+            d = QFileDialog.getExistingDirectory(
+                self, "选择下载保存目录",
+                self.download_dir_edit.text() or default_dl_dir)
+            if d:
+                self.download_dir_edit.setText(d)
+        dl_browse_btn.clicked.connect(_browse_download_dir)
+        dl_dir_h.addWidget(self.download_dir_edit, 1)
+        dl_dir_h.addWidget(dl_browse_btn)
+        dl_form.addRow("下载保存目录", dl_dir_row)
+        self.download_conc = QSpinBox()
+        self.download_conc.setRange(1, 20)
+        self.download_conc.setValue(int(cfg.get("download_max_concurrent", 3)))
+        dl_form.addRow("最大并发下载数", self.download_conc)
+        self.seed_after_done_cb = QCheckBox("下载完成后继续做种（默认关闭）")
+        self.seed_after_done_cb.setChecked(bool(cfg.get("download_seed_after_done", False)))
+        dl_form.addRow("做种", self.seed_after_done_cb)
+        tabs.addTab(dl_tab, "下载")
+
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
-        form.addRow(bb)
+        root.addWidget(bb)
 
 
 class MainWindow(QMainWindow):
@@ -284,6 +369,8 @@ class MainWindow(QMainWindow):
         self._pending = 0
         self._done = 0
         self._failed: list[str] = []
+        self._unreachable: list[str] = []   # S-1: 命中过网络层异常的源（哪怕源自己吞掉了异常）
+        self._proxy_excluded: list[str] = []  # S-2: 因未配代理被排除出默认聚合的源
         self._more_rounds: dict[str, int] = {}
         self._more_page: dict[str, int] = {}
         self._more_busy = 0
@@ -302,6 +389,11 @@ class MainWindow(QMainWindow):
         self._health_state: dict[str, str] = {}   # 源id → ok/proxy/fail/checking
         self._health_pool = ThreadPoolExecutor(max_workers=8,
                                                thread_name_prefix="health")
+        # 内置下载器（v2.0）：懒加载——第一次真正发起下载/打开下载管理时才创建
+        # 下载线程（会建 libtorrent session + DHT bootstrap），避免仅仅打开
+        # 主窗口就产生额外的后台网络活动，与"启动爬虫"按钮的按需启动同一风格
+        self._downloader: downloader.DownloadWorker | None = None
+        self._download_stop = threading.Event()
 
         self._build_ui()
         self._restore_state()
@@ -389,7 +481,13 @@ class MainWindow(QMainWindow):
         # 结果内筛选：在已搜到的结果里即时过滤（空格分隔=全部包含），不重新联网
         self.filter_edit = QLineEdit(placeholderText="🔍 在结果中筛选（如 1080p 中字 -cam）… Ctrl+L")
         self.filter_edit.setClearButtonEnabled(True)
-        self.filter_edit.textChanged.connect(lambda _: self._render_merged())
+        # K-7：输入防抖——逐字触发 _render_merged() 在结果较多/勾选合并同名时
+        # 会对全部结果重算一次 group_key() 正则替换，停止输入 200ms 后再渲染一次
+        self._filter_timer = QTimer(self)
+        self._filter_timer.setSingleShot(True)
+        self._filter_timer.setInterval(200)
+        self._filter_timer.timeout.connect(self._render_merged)
+        self.filter_edit.textChanged.connect(lambda _: self._filter_timer.start())
         frow = QHBoxLayout()
         frow.addWidget(self.filter_edit, 1)
         self.group_cb = QCheckBox("合并同名资源")
@@ -432,6 +530,10 @@ class MainWindow(QMainWindow):
         self.more_btn.clicked.connect(self.continue_search)
         setting = QPushButton("设置")
         setting.clicked.connect(self.open_settings)
+        self.download_mgr_btn = QPushButton("⬇ 下载管理")
+        self.download_mgr_btn.setToolTip(
+            "查看/管理内置下载器（磁力/BT）的任务队列：进度、速度、暂停/继续/删除")
+        self.download_mgr_btn.clicked.connect(self.open_downloads)
         # 低频工具收进一个菜单，底栏只留高频操作，避免 11 个按钮挤成一排
         tools_btn = QToolButton()
         tools_btn.setText("🧰 工具")
@@ -449,7 +551,7 @@ class MainWindow(QMainWindow):
                 tools_menu.addAction(label).triggered.connect(lambda _=False, f=fn: f())
         tools_btn.setMenu(tools_menu)
         for w in (self.more_btn, self.show_all_btn, self.ultra_btn, tools_btn,
-                  self.crawl_btn, setting, self.theme_btn):
+                  self.download_mgr_btn, self.crawl_btn, setting, self.theme_btn):
             bot.addWidget(w)
         bot.addStretch(1)
         root.addLayout(bot)
@@ -489,6 +591,11 @@ class MainWindow(QMainWindow):
         open_btn.setObjectName("primaryBtn")
         open_btn.setToolTip("交给系统默认的 BT 客户端（qBittorrent/迅雷等）直接下载  Enter")
         open_btn.clicked.connect(self._open_selected)
+        builtin_dl_btn = QPushButton("⬇ 用内置下载器下载")
+        builtin_dl_btn.setToolTip(
+            "加入本软件内置的下载队列（基于 libtorrent），与「用下载工具打开」并存，\n"
+            "进度可在「⬇ 下载管理」里查看")
+        builtin_dl_btn.clicked.connect(self._download_builtin_selected)
         fav_btn = QPushButton("☆ 收藏 / 取消")
         fav_btn.clicked.connect(self._toggle_fav_selected)
         v.addWidget(self.prev_img)
@@ -499,6 +606,7 @@ class MainWindow(QMainWindow):
         self.prev_files.setTextInteractionFlags(Qt.TextSelectableByMouse)
         v.addWidget(self.prev_files)
         v.addWidget(open_btn)
+        v.addWidget(builtin_dl_btn)
         v.addWidget(btn)
         v.addWidget(fav_btn)
         v.addStretch(1)
@@ -519,6 +627,8 @@ class MainWindow(QMainWindow):
             f"大小: {_human(size)}" if size else "大小: —",
             f"来源: {r.get('source') or '—'}",
             f"做种: {'?' if sd is None else sd}",
+            f"类型: {r.get('ext') or '—'}",          # UI-4：与结果表格列展示维度对齐
+            f"发现时间: {time_str(r.get('discovered_at')) or '—'}",
         ]))
         self.prev_files.setText(self._files_text(r.get("infohash") or ""))
         self.prev_img.setPixmap(QPixmap())
@@ -560,6 +670,7 @@ class MainWindow(QMainWindow):
         self._seen = set()
         self._done = 0
         self._failed = []
+        self._unreachable = []
         # 新一轮搜索作废在途的"继续搜索"回调，否则计数器永不归零，
         # 继续按钮会因 token 不匹配而永久卡死
         self._more_busy = 0
@@ -589,6 +700,16 @@ class MainWindow(QMainWindow):
 
         web = sources.select(self.cfg, key) if q else []
         self._pending = len(web)
+        # S-2：统计因未配代理而被排除出"全部源"默认聚合的源——零探测成本，
+        # 只是把已知的静态事实（哪些源需要代理）在搜索后的状态栏讲清楚
+        proxy_cfg = (self.cfg.get("proxy") or "").strip()
+        self._proxy_excluded = (
+            [s.name for s in sources.SOURCES
+             if key == sources.ALL and not proxy_cfg
+             and sources.is_enabled(s, self.cfg)
+             and getattr(s, "need_proxy", False)]
+            if q else []
+        )
         # ⚡ Ultra 饱和搜索：首轮完成后自动深翻分页源（见 _ultra_continue）
         self._ultra_active = (self._pending_ultra
                               and key != sources.LOCAL and bool(web))
@@ -635,22 +756,35 @@ class MainWindow(QMainWindow):
             return
         t0 = time.monotonic()
         timeout = float(self.cfg.get("web_timeout", 12))
+        net_err_holder: dict = {}
         try:
             results = _call_bounded(lambda: src.search(query, timeout=timeout),
-                                    self._budget_for(src, timeout))
+                                    self._budget_for(src, timeout), net_err_holder)
             self._src_cooldown.pop(src.id, None)
-            if not results and time.monotonic() - t0 >= timeout:
+            net_err = net_err_holder.get("net_err", False)
+            if net_err:
+                # S-1：源内部 try/except 把连接失败/超时吞成了 []，但确实命中过
+                # 网络层异常——不是关键词真的没有结果，进冷却避免反复白等
+                self._src_cooldown[src.id] = time.monotonic() + SRC_COOLDOWN_SEC
+            elif not results and time.monotonic() - t0 >= timeout:
                 # 耗尽整个超时预算仍 0 结果：多半是死站/被墙，进冷却
                 self._src_cooldown[src.id] = time.monotonic() + SRC_COOLDOWN_SEC
-            self.search_done.emit(token, src.id, results[:100], "")
+            self.search_done.emit(token, src.id, results[:100],
+                                  _NET_UNREACHABLE_MARK if net_err else "")
         except Exception as e:
             self._src_cooldown[src.id] = time.monotonic() + SRC_COOLDOWN_SEC
-            self.search_done.emit(token, src.id, [], f"{type(e).__name__}: {e}")
+            prefix = _NET_UNREACHABLE_MARK if net_err_holder.get("net_err") else ""
+            self.search_done.emit(token, src.id, [], f"{prefix}{type(e).__name__}: {e}")
 
     def _on_search_done(self, token: int, src_id: str, results: list, err: str) -> None:
         if token != self._search_token:
             return  # 过期的搜索轮次，丢弃
         self._done += 1
+        if err.startswith(_NET_UNREACHABLE_MARK):
+            # S-1：哪怕源自己把网络层异常吞成了 []、没有向上抛异常，这里也要
+            # 单独记一笔，不要和"真正抛异常/硬超时"的 _failed 混在一起
+            self._unreachable.append(src_id)
+            err = err[len(_NET_UNREACHABLE_MARK):]
         if err:
             self._failed.append(src_id)
         fresh = [r for r in results if self._add_merged(r)]
@@ -863,6 +997,15 @@ class MainWindow(QMainWindow):
             head = "本地索引"
         if self._failed:
             head += "（失败: " + ", ".join(f[:26] for f in self._failed[:3]) + "）"
+        if self._unreachable:
+            # S-1：区分"源内部吞掉的网络层异常"与真正的 0 结果
+            uniq = sorted(set(self._unreachable))
+            head += (f"（{len(uniq)} 个源因网络不可达未搜到：" +
+                     "、".join(uniq[:3]) + "）")
+        elif self._proxy_excluded:
+            # S-2：未配代理时的静态提示（零探测成本）
+            head += (f"（未配代理，{len(self._proxy_excluded)} 个源未参与：" +
+                     "、".join(self._proxy_excluded[:3]) + "，可在设置里配置代理）")
         self.status.setText(f"{head} | 共 {len(self._merged)} 条")
         self._update_progress()
 
@@ -1147,6 +1290,7 @@ class MainWindow(QMainWindow):
             return
         menu = QMenu(self)
         a_open = menu.addAction("⬇ 用下载工具打开")
+        a_builtin_dl = menu.addAction("⬇ 用内置下载器下载")
         a_copy = menu.addAction("复制磁力链接")
         a_name = menu.addAction("复制名称")
         menu.addSeparator()
@@ -1161,6 +1305,8 @@ class MainWindow(QMainWindow):
             self.status.setText(f"已复制名称 ×{len(sel)}")
         elif act == a_open:
             self._open_selected()
+        elif act == a_builtin_dl:
+            self._download_builtin_selected()
         elif act == a_fav:
             self._set_fav(sel, True)
         elif act == a_unfav:
@@ -1197,6 +1343,48 @@ class MainWindow(QMainWindow):
             self.status.setText("⚠ 未找到关联 magnet: 的下载工具，已改为复制到剪贴板")
         else:
             self.status.setText(f"已交给下载工具 {min(len(links), 20)} 条（同时已复制）")
+
+    # ---------- 内置下载器（v2.0） ----------
+
+    def _ensure_downloader(self):
+        """懒加载下载线程：第一次真正用到时才创建 + 启动（见 __init__ 注释）。"""
+        if not downloader.HAS_LIBTORRENT:
+            return None
+        if self._downloader is None:
+            self._downloader = downloader.DownloadWorker(
+                self.storage, self.cfg, self._download_stop)
+            self._downloader.start()
+        return self._downloader
+
+    def _download_builtin_selected(self) -> None:
+        """把选中的磁力链接加入内置下载队列；与「用下载工具打开」并存，不互斥。"""
+        sel = self._selected()
+        if not sel:
+            return
+        if not downloader.HAS_LIBTORRENT:
+            QMessageBox.warning(
+                self, "内置下载器不可用",
+                "未安装 libtorrent，无法使用内置下载器。\n"
+                "仍可使用「用下载工具打开」交给系统默认的 BT 客户端下载。")
+            return
+        worker = self._ensure_downloader()
+        save_dir = downloader.resolve_download_dir(self.cfg)
+        added = 0
+        for r in sel[:20]:   # 防误操作一次加入上百个任务
+            ih = r.get("infohash")
+            if not ih:
+                continue
+            worker.add_task(ih, r.get("name") or "", str(save_dir),
+                            bool(self.cfg.get("download_seed_after_done", False)))
+            added += 1
+        if added:
+            self.status.setText(f"已加入内置下载队列 {added} 条 → {save_dir}")
+        else:
+            self.status.setText("选中结果缺少 infohash，未能加入下载队列")
+
+    def open_downloads(self) -> None:
+        worker = self._ensure_downloader()
+        DownloadDialog(worker, self.storage, self).exec()
 
     def _install_shortcuts(self) -> None:
         """常用快捷键：Ctrl+F 搜索框 / Ctrl+L 结果筛选 / Ctrl+C 复制 / Enter 下载 / Ctrl+D 收藏 / Esc 清筛选。"""
@@ -1297,6 +1485,7 @@ class MainWindow(QMainWindow):
                 if i >= 0 and box.itemData(i) != FAV_KEY:
                     box.setCurrentIndex(i)
             self.group_cb.setChecked(bool(st.get("group")))
+            self.filter_edit.setText(st.get("filter") or "")  # UI-3：筛选词持久化
         except Exception as e:
             log.warning("恢复界面状态失败: %s", e)
 
@@ -1309,6 +1498,7 @@ class MainWindow(QMainWindow):
                 "type": self.type_box.currentData(),
                 "order": self.order_box.currentData(),
                 "group": self.group_cb.isChecked(),
+                "filter": self.filter_edit.text(),  # UI-3
             }
             config.save(self.cfg)
         except Exception as e:
@@ -1318,6 +1508,9 @@ class MainWindow(QMainWindow):
         self._save_state()
         if self._pipeline and not self._pipeline.stop.is_set():
             self._pipeline.stop_and_join(5.0)
+        if self._downloader is not None:
+            self._download_stop.set()
+            self._downloader.join(5.0)
         self._pool.shutdown(wait=False, cancel_futures=True)
         self._health_pool.shutdown(wait=False, cancel_futures=True)
         headless_mod.shutdown()
@@ -1326,8 +1519,31 @@ class MainWindow(QMainWindow):
     # ---------- 导入 / 导出 / 设置 ----------
 
     def import_file(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "选择磁力链接文件", "", "文本 (*.txt *.csv *.json)")
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择磁力链接文件或种子文件", "",
+            "支持的文件 (*.txt *.csv *.json *.torrent);;"
+            "文本 (*.txt *.csv *.json);;种子文件 (*.torrent)")
         if not path:
+            return
+        if path.lower().endswith(".torrent"):
+            # K-1：.torrent 直接导入——复用 bencode 解码，不走 DHT/libtorrent 流程
+            from .. import torrentfile
+            try:
+                data = open(path, "rb").read()
+            except OSError as e:
+                QMessageBox.warning(self, "导入失败", f"读取文件失败：{e}")
+                return
+            meta = torrentfile.parse(data)
+            if not meta or not meta.get("infohash"):
+                QMessageBox.warning(self, "导入失败", "无法解析该 .torrent 文件（格式不符合规范）")
+                return
+            self.storage.save_metadata(
+                meta["infohash"], meta["name"], meta["total_size"], meta["files"])
+            QMessageBox.information(
+                self, "导入完成",
+                f"已导入种子「{meta['name'] or meta['infohash'][:12]}」"
+                f"（{len(meta['files'])} 个文件）")
+            self.do_search()
             return
         ok = bad = 0
         raw = open(path, "rb").read()
@@ -1391,12 +1607,17 @@ class MainWindow(QMainWindow):
                 "health_check_on_startup": dlg.health_start_cb.isChecked(),
                 "proxy": dlg.proxy_edit.text().strip(),
                 "web_sources": {sid: cb.isChecked() for sid, cb in dlg.src_checks},
+                "download_dir": dlg.download_dir_edit.text().strip(),
+                "download_max_concurrent": dlg.download_conc.value(),
+                "download_seed_after_done": dlg.seed_after_done_cb.isChecked(),
             })
             config.save(self.cfg)
             set_network_proxy(self.cfg.get("proxy", ""))
             sources.RUNTIME["headless"] = bool(self.cfg.get("use_headless"))
             theme.apply(QApplication.instance(), bool(self.cfg.get("dark_theme", True)))
-            self.status.setText("设置已保存并立即生效（代理/无头/主题）")
+            if self._downloader is not None:
+                self._downloader.apply_settings(self.cfg)  # 并发数等热更新，无需重启下载线程
+            self.status.setText("设置已保存并立即生效（代理/无头/主题/下载并发）")
 
     def thumb_ready_emit_status(self, ok: bool, msg: str) -> None:
         """后台安装回调 → 回 UI 线程刷新状态栏。"""

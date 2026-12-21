@@ -9,6 +9,7 @@ from pathlib import Path
 
 _EXT_RE = re.compile(r"\.([A-Za-z0-9]{1,8})$")
 MAX_FILE_ROWS = 1000  # 每个种子最多入库的文件行数
+_PENDING_BUCKETS = 8  # K-2: pending() 轮转分桶数，见该函数注释
 
 TYPE_FILTERS = {
     "video": ("mp4", "mkv", "avi", "rmvb", "wmv", "flv", "mov", "ts", "m2ts", "iso", "mpg", "webm"),
@@ -52,6 +53,20 @@ CREATE TABLE IF NOT EXISTS favorite(
 CREATE TABLE IF NOT EXISTS visited(
     infohash TEXT PRIMARY KEY,
     ts INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS download_task(
+    id INTEGER PRIMARY KEY,
+    infohash TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    save_path TEXT NOT NULL,
+    total_size INTEGER NOT NULL DEFAULT 0,
+    downloaded INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL DEFAULT 'queued',
+    seed_after_done INTEGER NOT NULL DEFAULT 0,
+    error_msg TEXT NOT NULL DEFAULT '',
+    added_at INTEGER NOT NULL,
+    completed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_download_task_state ON download_task(state);
 """
 
 
@@ -64,6 +79,8 @@ class Storage:
         self._local = threading.local()
         self.fts_mode = self._detect_fts_mode()
         self._init_schema()
+        self._pending_bucket = 0            # K-2: pending() 轮转分桶游标
+        self._pending_lock = threading.Lock()
 
     # ---------- 连接管理 ----------
 
@@ -227,15 +244,57 @@ class Storage:
     # ---------- 队列与查询 ----------
 
     def pending(self, limit: int, max_attempts: int, exclude: set) -> list[str]:
-        """待抓取元数据的 infohash；exclude 为本 worker 在途集合。"""
+        """待抓取元数据的 infohash；exclude 为本 worker 在途集合。
+
+        K-2：原 `ORDER BY attempts, RANDOM()` 需要 SQLite 对全部满足
+        WHERE 条件的行计算随机数再整体排序——候选行一多（几千/几万条）
+        就是无法走 idx_torrent_pending 索引省掉排序的全表级开销，库涨大
+        后会明显变慢。
+        改为“轮转分桶”：用 `id % _PENDING_BUCKETS` 把候选行按插入顺序
+        交织切成 N 个桶（同一个桶里的 id 跨越整个历史范围，不是按时间
+        聚集的连续区间），每次调用只命中轮转到的一个桶，配合
+        `ORDER BY attempts`（索引已覆盖，不需要额外排序步骤）取回结果。
+        “打散避免总抓最早插入批次”的语义保留——不同调用命中不同桶，
+        拿到的是分布在不同插入批次里的行，而不是每次都固定命中 id
+        最小的最早批次。
+        权衡：桶内取值仍是确定性的（同一个桶多次命中会拿到同一批候选），
+        牺牲了“真·全局随机”的精度，且单次调用只能看到约 1/N 的候选集合——
+        对“避免 worker 反复抓同一最早批次”这个场景精度足够，细节见
+        V2_BATCH1_CHANGELOG.md。
+        """
         c = self._conn()
+        with self._pending_lock:
+            self._pending_bucket = (self._pending_bucket + 1) % _PENDING_BUCKETS
+            bucket = self._pending_bucket
+        need = limit + len(exclude)
         rows = c.execute(
             "SELECT infohash FROM torrent"
-            " WHERE metadata_at IS NULL AND attempts < ?"
-            " ORDER BY attempts, RANDOM() LIMIT ?",
-            (max_attempts, limit + len(exclude)),
+            " WHERE metadata_at IS NULL AND attempts < ? AND id % ? = ?"
+            " ORDER BY attempts LIMIT ?",
+            (max_attempts, _PENDING_BUCKETS, bucket, need),
         ).fetchall()
-        out = [r["infohash"] for r in rows if r["infohash"] not in exclude]
+        got = {r["infohash"] for r in rows}
+        out = [ih for ih in got if ih not in exclude]
+        if len(out) < limit:
+            # 候选总量较小时，当前轮转到的桶可能凑不满 limit——回退到不限
+            # 分桶的全量扫描补齐，保证"有多少待抓取就返回多少（至多 limit
+            # 条）"这个语义不被打破。候选量小时这次额外扫描代价可忽略；
+            # 候选量大（分桶优化真正要解决的场景）时第一次查询通常已经
+            # 够用，这个分支基本不会触发。
+            extra = c.execute(
+                "SELECT infohash FROM torrent"
+                " WHERE metadata_at IS NULL AND attempts < ?"
+                " ORDER BY attempts LIMIT ?",
+                (max_attempts, need + len(got)),
+            ).fetchall()
+            for r in extra:
+                ih = r["infohash"]
+                if ih in got or ih in exclude:
+                    continue
+                out.append(ih)
+                got.add(ih)
+                if len(out) >= limit:
+                    break
         return out[:limit]
 
     def search(
@@ -374,6 +433,76 @@ class Storage:
         return self._conn().execute(
             "SELECT t.* FROM favorite f JOIN torrent t ON t.id = f.torrent_id"
             " ORDER BY f.ts DESC LIMIT ?", (limit,)).fetchall()
+
+    # ---------- 下载任务队列（v2.0 内置下载器，风格对齐上面的 torrent 队列） ----------
+
+    def add_download_task(self, infohash: str, name: str, save_path,
+                          seed_after_done: bool = False) -> int:
+        """新增一条下载任务，初始状态 queued。返回新任务 id。"""
+        c = self._conn()
+        now = int(time.time())
+        cur = c.execute(
+            "INSERT INTO download_task(infohash, name, save_path, state,"
+            " seed_after_done, added_at) VALUES(?,?,?,?,?,?)",
+            (infohash, name or "", str(save_path), "queued",
+             1 if seed_after_done else 0, now),
+        )
+        c.commit()
+        return int(cur.lastrowid)
+
+    def list_download_tasks(self) -> list:
+        """全部下载任务（已被删除的任务直接物理删行，这里不会再出现）。"""
+        return self._conn().execute(
+            "SELECT * FROM download_task ORDER BY id"
+        ).fetchall()
+
+    def get_download_task(self, task_id: int) -> dict | None:
+        row = self._conn().execute(
+            "SELECT * FROM download_task WHERE id=?", (task_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def set_download_state(self, task_id: int, state: str) -> None:
+        c = self._conn()
+        if state == "completed":
+            c.execute(
+                "UPDATE download_task SET state=?, completed_at=? WHERE id=?",
+                (state, int(time.time()), task_id),
+            )
+        else:
+            c.execute("UPDATE download_task SET state=? WHERE id=?", (state, task_id))
+        c.commit()
+
+    def set_download_error(self, task_id: int, msg: str) -> None:
+        """下载期错误（磁盘满/无写权限/路径非法等）要能呈现给用户，不能静默失败。"""
+        c = self._conn()
+        c.execute(
+            "UPDATE download_task SET state='error', error_msg=? WHERE id=?",
+            ((msg or "")[:500], task_id),
+        )
+        c.commit()
+
+    def update_download_progress_batch(self, items: list) -> None:
+        """批量落库下载进度：items 为 [(task_id, downloaded, total_size), ...]。
+
+        瞬时速度（下载/上传速率）刻意不落库，只保留在 DownloadWorker 的内存态
+        供 UI 轮询展示——参照 RESEARCH_v2_builtin_downloader.md §1.5 的建议，
+        避免每次 state_update_alert 都写盘。
+        """
+        if not items:
+            return
+        c = self._conn()
+        c.executemany(
+            "UPDATE download_task SET downloaded=?, total_size=? WHERE id=?",
+            [(downloaded, total_size, task_id)
+             for task_id, downloaded, total_size in items],
+        )
+        c.commit()
+
+    def delete_download_task(self, task_id: int) -> None:
+        c = self._conn()
+        c.execute("DELETE FROM download_task WHERE id=?", (task_id,))
+        c.commit()
 
 
 def _ext_of(name: str) -> str:

@@ -22,10 +22,14 @@ def _rows():
 
 
 def test_text_filter_include_exclude(win):
+    # K-7：筛选框改为防抖（停止输入 200ms 后才渲染），测试里直接手动触发
+    # 一次 timeout 信号，等价于"等够了防抖间隔"，不必真的等待真实时间。
     win._merged = _rows()
     win.filter_edit.setText("1080P -cam")
+    win._filter_timer.timeout.emit()
     assert [r["name"] for r in win.model.rows] == ["Movie 1080p BluRay"]
     win.filter_edit.clear()
+    win._filter_timer.timeout.emit()
     assert len(win.model.rows) == 3
 
 
