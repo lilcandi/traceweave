@@ -58,6 +58,13 @@ CREATE TABLE IF NOT EXISTS watchlist(
     created_at INTEGER NOT NULL,
     last_notified_at INTEGER NOT NULL DEFAULT 0,
     hits INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS article(
+    id INTEGER PRIMARY KEY,
+    url TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL DEFAULT '',
+    content_hash TEXT NOT NULL DEFAULT '',
+    fetched_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS download_task(
     id INTEGER PRIMARY KEY,
     infohash TEXT NOT NULL,
@@ -415,6 +422,30 @@ class Storage:
             "UPDATE watchlist SET last_notified_at=?, hits=hits+? WHERE keyword=?",
             (int(time.time()), hits, keyword))
         self._conn().commit()
+
+    # ---------- 离线文章（v3.0 阶段4） ----------
+
+    def save_article(self, art: dict) -> None:
+        c = self._conn()
+        c.execute(
+            "INSERT INTO article(url, title, text, content_hash, fetched_at)"
+            " VALUES(?,?,?,?,?) ON CONFLICT(url) DO UPDATE SET"
+            " title=excluded.title, text=excluded.text,"
+            " content_hash=excluded.content_hash, fetched_at=excluded.fetched_at",
+            (art["url"], art.get("title", ""), art.get("text", ""),
+             art.get("content_hash", ""), art.get("fetched_at", int(time.time()))))
+        c.commit()
+
+    def get_article(self, url: str):
+        return self._conn().execute(
+            "SELECT * FROM article WHERE url=?", (url,)).fetchone()
+
+    def search_articles(self, query: str, limit: int = 50) -> list:
+        like = f"%{query.strip()}%"
+        return self._conn().execute(
+            "SELECT id, url, title, fetched_at FROM article"
+            " WHERE title LIKE ? OR text LIKE ?"
+            " ORDER BY fetched_at DESC LIMIT ?", (like, like, limit)).fetchall()
 
     # ---------- 已点击（看过）的结果 ----------
 

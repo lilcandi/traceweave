@@ -26,6 +26,15 @@ SOURCES = [
     BtsowSource(), BtmoviSource(), HeimaciliSource(),
 ]
 
+# v3.0 阶段4：加载用户自定义规则包（data/rules/*.json），纯声明式配置。
+# 目录不存在或规则非法时静默跳过，绝不影响内置源。
+try:
+    from .. import config as _config
+    from ..rules import load_rules as _load_rules
+    SOURCES.extend(_load_rules(_config.DATA_DIR / "rules"))
+except Exception:
+    pass
+
 LOCAL = "local"
 ALL = "all"
 

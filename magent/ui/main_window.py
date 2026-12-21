@@ -574,6 +574,9 @@ class MainWindow(QMainWindow):
                           ("🔗 eD2K 搜索", self.open_ed2k),
                           ("字幕搜索（按选中片名）", self.open_subs),
                           ("👁 监控任务…", self.open_watch),
+                          ("📖 网页阅读器…", self.open_reader),
+                          ("🕐 搜索时间线…", self.open_timeline),
+                          ("📚 资源库规则…", self.open_rules),
                           ("📄 导出报告…", self.export_report),
                           (None, None),
                           ("导入磁力文件…", self.import_file),
@@ -1245,6 +1248,30 @@ class MainWindow(QMainWindow):
         """v3 P0：打开监控任务管理对话框。"""
         from .watch_dialog import WatchDialog
         WatchDialog(self.storage, self).exec()
+
+    def open_reader(self) -> None:
+        """v3 阶段4：打开网页阅读器；若选中结果带 detail/url 则预填。"""
+        from .reader_dialog import ReaderDialog
+        seed = ""
+        sel = self._selected()
+        if sel:
+            seed = str(sel[0].get("detail") or sel[0].get("url") or "")
+        ReaderDialog(self.storage, seed, self).exec()
+
+    def open_timeline(self) -> None:
+        """v3 阶段4：搜索历史时间线；双击某条回填搜索框。"""
+        from .timeline_dialog import TimelineDialog
+        dlg = TimelineDialog(self.storage, self)
+        if dlg.exec() == QDialog.Accepted:
+            q = getattr(dlg, "selected_query", "")
+            if q:
+                self.qedit.setText(q)
+                self.do_search()
+
+    def open_rules(self) -> None:
+        """v3 阶段4：自定义源规则包管理（纯 JSON，重启后生效）。"""
+        from .rules_dialog import RulesDialog
+        RulesDialog(self).exec()
 
     def export_report(self) -> None:
         """v3 P0：导出当前结果为 Markdown 报告（含查询与来源信息）。"""
