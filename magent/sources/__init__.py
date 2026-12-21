@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 from .animegarden import AnimeGardenSource
+from .animetosho import AnimeToshoSource
 from .base import RUNTIME                     # 唯一真相源：headless + auto_proxy
 from .apibay import ApibaySource
 from .bitsearch import BitsearchSource
 from .btsow import BtsowSource
 from .dmhy import DmhySource
+from .eztv import EztvSource
 from .heimabo import HeimaSource
 from .knaben import KnabenSource
 from .nyaa import NyaaSource
@@ -18,7 +20,8 @@ from .zero_cili import WujiSource
 
 SOURCES = [
     ApibaySource(), WujiSource(), HeimaSource(), TorrentsCsvSource(),
-    AnimeGardenSource(), NyaaSource(), DmhySource(),
+    AnimeGardenSource(), AnimeToshoSource(), EztvSource(),
+    NyaaSource(), DmhySource(),
     BitsearchSource(), SolidTorrentsSource(), KnabenSource(), YtsSource(),
     BtsowSource(), BtmoviSource(), HeimaciliSource(),
 ]

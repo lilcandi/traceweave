@@ -143,8 +143,8 @@ def test_all_sources_registered_and_unique():
     from magent.sources import SOURCES
     ids = [s.id for s in SOURCES]
     assert ids == ["apibay", "0cili", "heimabo", "csv", "animegarden",
-                   "nyaa", "dmhy", "bitsearch", "solid", "knaben", "yts",
-                   "btsow", "btmovi", "heimacili"], ids
+                   "animetosho", "eztv", "nyaa", "dmhy", "bitsearch",
+                   "solid", "knaben", "yts", "btsow", "btmovi", "heimacili"], ids
     assert len(ids) == len(set(ids))
     for s in SOURCES:
         assert s.name and s.site_url and s.probe_url, f"{s.id} 元信息不全"

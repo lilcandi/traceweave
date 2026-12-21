@@ -60,7 +60,41 @@ def test_new_sources_registered():
     from magent.sources import SOURCES
     ids = {s.id for s in SOURCES}
     assert "csv" in ids and "animegarden" in ids
+    assert "animetosho" in ids and "eztv" in ids
     csv = next(s for s in SOURCES if s.id == "csv")
     ag = next(s for s in SOURCES if s.id == "animegarden")
     assert csv.need_proxy is False and ag.need_proxy is False
     assert csv.supports_more is True
+
+
+def test_animetosho_parse_rows():
+    from magent.sources.animetosho import parse_rows as parse_at
+    data = [
+        {"info_hash": "7DE33B7B" + "A" * 32, "title": "Three Body S01",
+         "total_size": 1234567890, "seeders": 42, "timestamp": 1700000000,
+         "article_title": "nBT"},
+        {"info_hash": "0" * 40, "title": "sentinel"},
+        {"info_hash": "bad", "title": "bad hash"},
+    ]
+    rows = parse_at(data)
+    assert len(rows) == 1
+    assert rows[0]["infohash"] == ("7de33b7b" + "a" * 32)
+    assert rows[0]["total_size"] == 1234567890
+    assert rows[0]["seeders"] == 42
+    assert rows[0]["via"] == "nBT"
+
+
+def test_eztv_parse_local_filter():
+    from magent.sources.eztv import parse_rows as parse_ez
+    data = {"torrents": [
+        {"hash": "B" * 40, "title": "The Walking Dead S01", "size_bytes": "1000",
+         "seeds": 5, "date_released_unix": 1600000000},
+        {"hash": "C" * 40, "title": "Sister Wives S03", "size_bytes": "2000",
+         "seeds": 3, "date_released_unix": 1600000001},
+    ]}
+    rows_all = parse_ez(data, [])
+    assert len(rows_all) == 2
+    rows_filtered = parse_ez(data, ["walking", "dead"])
+    assert len(rows_filtered) == 1
+    assert rows_filtered[0]["infohash"] == "b" * 40
+    assert rows_filtered[0]["total_size"] == 1000

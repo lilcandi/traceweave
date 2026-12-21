@@ -27,16 +27,20 @@ class NyaaSource(SearchSource):
     probe_url = "https://nyaa.si/?page=rss&q=test"
     probe_marker = "<rss"
     site_url = "https://nyaa.si"
+    MIRRORS = ("https://nyaa.si", "https://nyaa.net")  # .net 直连偶发可用，竞速兜底
 
     def search(self, query: str, timeout: float = 12.0) -> list:
         q = query.strip()
         if not q:
             return []
-        url = "https://nyaa.si/?page=rss&" + urllib.parse.urlencode({"q": q})
-        try:
-            txt = self._http_get(url, timeout)
-        except Exception:
-            return []
+        from .base import race_mirrors
+        qs = urllib.parse.urlencode({"q": q})
+        return race_mirrors(
+            self.MIRRORS,
+            lambda m: self._parse_rss(self._http_get(f"{m}/?page=rss&{qs}", timeout)),
+            timeout)
+
+    def _parse_rss(self, txt: str) -> list:
         out = []
         for block in _ITEM.findall(txt or ""):
             ih = _tag(block, "nyaa:infoHash").lower()
