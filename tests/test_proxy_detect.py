@@ -4,7 +4,7 @@ from magent.sources import base
 
 
 def test_detect_proxy_reads_windows_system_proxy(monkeypatch):
-    """本机实测：Windows 系统代理 127.0.0.1:10808 应被探测到。"""
+    """Windows 系统代理设置应被探测到。"""
     monkeypatch.setattr(pd, "_windows_system_proxy", lambda: "http://127.0.0.1:10808")
     monkeypatch.setattr(pd, "_env_proxy", lambda: "")
     monkeypatch.setattr(pd, "_scan_local_ports", lambda: "")

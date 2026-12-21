@@ -18,3 +18,19 @@ tmp_*.html
 out_v.txt
 err_v.txt
 *_v.txt
+
+# 本地隐私数据 / 运行时产物（开源前兜底，防止数据目录改动后误提交）
+browser_profile/
+*.db
+config.json
+stats.json
+zh2en.json
+headless_addon/
+thumbs/
+meta_tmp/
+downloads/
+*.zip
+coverage.xml
+.coverage
+.venv/
+venv/
