@@ -53,6 +53,11 @@ CREATE TABLE IF NOT EXISTS favorite(
 CREATE TABLE IF NOT EXISTS visited(
     infohash TEXT PRIMARY KEY,
     ts INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS watchlist(
+    keyword TEXT PRIMARY KEY,
+    created_at INTEGER NOT NULL,
+    last_notified_at INTEGER NOT NULL DEFAULT 0,
+    hits INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS download_task(
     id INTEGER PRIMARY KEY,
     infohash TEXT NOT NULL,
@@ -381,6 +386,35 @@ class Storage:
         return self._conn().execute(
             "SELECT query, ts FROM search_history ORDER BY ts DESC LIMIT ?", (limit,)
         ).fetchall()
+
+    # ---------- 监控任务（v3.0 P0） ----------
+
+    def add_watch(self, keyword: str) -> bool:
+        kw = (keyword or "").strip()
+        if not kw:
+            return False
+        c = self._conn()
+        cur = c.execute(
+            "INSERT OR IGNORE INTO watchlist(keyword, created_at) VALUES(?,?)",
+            (kw, int(time.time())))
+        c.commit()
+        return cur.rowcount > 0
+
+    def remove_watch(self, keyword: str) -> None:
+        self._conn().execute("DELETE FROM watchlist WHERE keyword=?",
+                             ((keyword or "").strip(),))
+        self._conn().commit()
+
+    def get_watches(self):
+        return self._conn().execute(
+            "SELECT keyword, created_at, last_notified_at, hits"
+            " FROM watchlist ORDER BY created_at DESC").fetchall()
+
+    def mark_watch_notified(self, keyword: str, hits: int) -> None:
+        self._conn().execute(
+            "UPDATE watchlist SET last_notified_at=?, hits=hits+? WHERE keyword=?",
+            (int(time.time()), hits, keyword))
+        self._conn().commit()
 
     # ---------- 已点击（看过）的结果 ----------
 

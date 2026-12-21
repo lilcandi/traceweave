@@ -472,7 +472,8 @@ class MainWindow(QMainWindow):
                                    "software": "软件", "archive": "压缩包"}[t], t)
         self.order_box = QComboBox()
         for label, key in (("最新发现", "time"), ("热度最高", "seeders"),
-                           ("体积最大", "size"), ("名称", "name")):
+                           ("体积最大", "size"), ("名称", "name"),
+                           ("⭐ 可信度优先", "score")):
             self.order_box.addItem(label, key)
         self.order_box.currentIndexChanged.connect(self._on_reorder)
 
@@ -572,6 +573,8 @@ class MainWindow(QMainWindow):
         for label, fn in (("JavDB 番号搜索", self.open_javdb),
                           ("🔗 eD2K 搜索", self.open_ed2k),
                           ("字幕搜索（按选中片名）", self.open_subs),
+                          ("👁 监控任务…", self.open_watch),
+                          ("📄 导出报告…", self.export_report),
                           (None, None),
                           ("导入磁力文件…", self.import_file),
                           ("导出当前结果…  Ctrl+E", self.export_results)):
@@ -702,6 +705,16 @@ class MainWindow(QMainWindow):
             self.open_subs(seed_query=seed)
             return
         q = self.qedit.text().strip()
+        # v3 P0：布尔语法——仅当输入含 AND/OR/NOT/"短语" 时启用，
+        # 普通查询完全沿用旧逻辑（零回归）
+        try:
+            from ..query import parse_query
+            pq = parse_query(q)
+            if not pq.is_empty and (pq.any_terms or any(
+                    t.upper() in ("AND", "OR", "NOT") for t in __import__("re").findall(r"\S+", q))):
+                q = pq.source_query or q
+        except Exception:
+            pass
         if q:
             self.storage.add_history(q)
         token = self._search_token = self._search_token + 1
@@ -909,6 +922,25 @@ class MainWindow(QMainWindow):
 
     # ---------- 搜索记录 ----------
 
+    def _check_watches(self) -> None:
+        """v3 P0：轮询监控关键词，发现上次通知后的新结果则提示。"""
+        try:
+            watches = self.storage.get_watches()
+            if not watches:
+                return
+            total_hits = 0
+            for w in watches:
+                rows, _ = self.storage.search(w["keyword"], limit=20)
+                fresh = [r for r in rows
+                         if (r.get("discovered_at") or 0) > (w["last_notified_at"] or 0)]
+                if fresh:
+                    self.storage.mark_watch_notified(w["keyword"], len(fresh))
+                    total_hits += len(fresh)
+            if total_hits:
+                self.status.setText(f"👁 监控命中 {total_hits} 条新资源（工具菜单 → 监控任务）")
+        except Exception as e:
+            log.warning("监控轮询失败: %s", e)
+
     def _refresh_completer(self) -> None:
         """搜索框输入联想：来自历史记录（包含式匹配）。"""
         from PySide6.QtWidgets import QCompleter
@@ -1048,6 +1080,10 @@ class MainWindow(QMainWindow):
         elif order == "seeders":
             self._merged.sort(key=lambda r: r.get("seeders") if r.get("seeders") is not None else -1,
                               reverse=True)
+        elif order == "score":
+            from ..scoring import score_result
+            now = time.time()
+            self._merged.sort(key=lambda r: score_result(r, now), reverse=True)
         else:
             self._merged.sort(key=lambda r: r.get("discovered_at") or 0, reverse=True)
 
@@ -1204,6 +1240,49 @@ class MainWindow(QMainWindow):
                 cleaned = thumbs.clean_title(sel[0]["name"])
                 q = cleaned if len(cleaned) >= 3 else q
         SubsDialog(q, self).exec()
+
+    def open_watch(self) -> None:
+        """v3 P0：打开监控任务管理对话框。"""
+        from .watch_dialog import WatchDialog
+        WatchDialog(self.storage, self).exec()
+
+    def export_report(self) -> None:
+        """v3 P0：导出当前结果为 Markdown 报告（含查询与来源信息）。"""
+        if not self.model.rows:
+            self.status.setText("没有可导出的结果")
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出挖掘报告", "traceweave_report", "Markdown (*.md);;CSV (*.csv)")
+        if not path:
+            return
+        from datetime import datetime
+        lines = [
+            f"# 蛛丝马迹 · 挖掘报告",
+            f"",
+            f"- 生成时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+            f"- 查询词：`{self.qedit.text().strip() or '（本地索引）'}`",
+            f"- 结果数：{len(self.model.rows)}",
+            f"",
+            f"| 名称 | 大小 | 来源 | 做种 | infohash |",
+            f"|---|---|---|---|---|",
+        ]
+        for r in self.model.rows:
+            name = (r.get("name") or "—").replace("|", "\\|")
+            lines.append(f"| {name} | {_human(r.get('total_size') or 0)} | "
+                         f"{r.get('source') or '—'} | "
+                         f"{r.get('seeders') if r.get('seeders') is not None else '?'} | "
+                         f"{r.get('infohash', '')[:16]}… |")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
+        self.status.setText(f"已导出报告 {len(self.model.rows)} 条 → {path}")
+
+    def _check_scope(self, url: str) -> bool:
+        """v3 P0：合规范围校验，拦截 .onion/内网地址并提示。"""
+        from ..compliance import check_scope
+        ok, reason = check_scope(url)
+        if not ok:
+            QMessageBox.warning(self, "超出工具范围", reason + "。蛛丝马迹仅检索公开互联网资源。")
+        return ok
 
     # ---------- 浏览器打开 / 主题切换 ----------
 
@@ -1533,6 +1612,10 @@ class MainWindow(QMainWindow):
         self.status.setText("爬虫已停止")
 
     def _refresh_stats(self) -> None:
+        # v3 P0：每 30 个 tick（60s）检查一次监控任务命中，避免频繁查库
+        self._watch_tick = getattr(self, "_watch_tick", 0) + 1
+        if self._watch_tick % 30 == 0:
+            self._check_watches()
         running = bool(self._pipeline and not self._pipeline.stop.is_set())
         try:
             data = json.loads(config.STATS_PATH.read_text(encoding="utf-8"))
