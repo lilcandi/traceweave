@@ -15,3 +15,6 @@ out/
 # 构建日志 / 侦察留档（未纳入版本库）
 *.log
 tmp_*.html
+out_v.txt
+err_v.txt
+*_v.txt
