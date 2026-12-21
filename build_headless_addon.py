@@ -1,4 +1,4 @@
-"""构建可选的「无头浏览器组件包」(headless_addon)。
+r"""构建可选的「无头浏览器组件包」(headless_addon)。
 
 v2.0 瘦身背景：MagnetSearch.spec 不再内置 playwright（主 UI exe 省约 100MB）。
 JavDB 登录 / 无头浏览器模式（绕过 BTSOW 等 JS 挑战站）需要 playwright 时，
