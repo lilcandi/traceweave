@@ -9,8 +9,6 @@ from .sources.base import SearchSource
 EXTRA_CANDIDATES = [
     ("磁力蜘蛛", "https://btmovi.icu/"),
     ("BTSOW.icu", "https://btsow.icu/"),
-    ("老王磁力", "https://laowangso.top/"),
-    ("SkrBT", "https://skrbtso.top/"),
     ("BT蚂蚁导航", "https://btmayi.cc/"),
 ]
 

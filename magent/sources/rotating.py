@@ -102,17 +102,3 @@ class RotatingSiteSource(SearchSource):
             return []
 
 
-class LaowangSource(RotatingSiteSource):
-    id = "laowang"
-    name = "老王磁力"
-    entry = "https://laowangso.top"
-    fallback_domains = ("https://laowangzo.cc", "https://laowangvc.top",
-                        "https://laowangux.top", "https://laowangvz.top")
-
-
-class SkrbtSource(RotatingSiteSource):
-    id = "skrbt"
-    name = "SkrBT"
-    entry = "https://skrbtso.top"
-    fallback_domains = ("https://skrbtao.cc", "https://skrbtpv.top",
-                        "https://skrbtvz.top", "https://skrbtsu.top")

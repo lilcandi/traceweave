@@ -114,7 +114,7 @@ data/               # 运行时生成：magnet.db / config.json / stats.json
 
 > **死代理自动降级**：设置里配置了代理但代理软件没开（如 Clash 已退出）时，全局搜索会自动降级为直连——直连可达的源照常出结果，而不是所有源集体失败；代理重新上线后自动切回。健康检查里的"代理探测"不受影响（如实反映代理状态）。
 
-> **已下架**（长期无法返回结果，适配器代码保留在 `rotating.py`/`btsow.py`，站点恢复时重新注册即可）：老王磁力、SkrBT（Cloudflare turnstile 盾 + WAF）、BTSOW（搜索依赖 JS 且接口对无头客户端有指纹要求）。
+> **已下架**：老王磁力、SkrBT（Cloudflare turnstile 盾 + WAF，适配器类已删除，仅保留域名监控与浏览器直达入口，复活需重新实现）、BTSOW（搜索依赖 JS 且接口对无头客户端有指纹要求，适配器代码保留在 `btsow.py`，站点恢复时重新注册即可）。
 > 已收录黑马磁力（heimabo.top，其自建「recaptcha v4」JS 挑战已按协议自动化通关）；磁力猫/磁力狗域名已失效。
 > 连通性会随网络环境变化——用「源健康检查」页面随时确认（含候选站点监控）。
 
@@ -167,7 +167,7 @@ data/               # 运行时生成：magnet.db / config.json / stats.json
 
 ## 无头浏览器模式（设置→无头浏览器）
 
-- 勾选后，老王磁力 / SkrBT / BTSOW 等 **JS 挑战型源站**改用 Playwright（Chromium 无头）真实渲染页面再解析
+- 勾选后，BTSOW 等 **JS 挑战型源站**改用 Playwright（Chromium 无头）真实渲染页面再解析
 - 懒加载设计：不开开关零开销；首次开启若缺内核，后台自动执行 `playwright install chromium`
 - **打包版 v2.0 起改为可选组件包**（瘦身约 100MB）：主程序不再内置 playwright；需要
   JavDB 登录/无头浏览器模式的用户，另外下载 `MagnetSearch-headless-addon.zip`
@@ -181,7 +181,7 @@ data/               # 运行时生成：magnet.db / config.json / stats.json
 
 - 主界面底部的「源状态 ♡」栏（或 CLI `MagnetSearch-cli.exe health`）并发探测：
   - **内置源**：✅ 直连可用 / ⚠ 需代理 / ❌ 不通，附延迟
-  - **候选站点监控**：黑马磁力、磁力蜘蛛、BTSOW.icu、老王/SkrBT 镜像等非内置站存活状态（域名轮换频繁，此页可一眼看出谁换了域名）
+  - **候选站点监控**：黑马磁力、磁力蜘蛛、BTSOW.icu 等非内置站存活状态（域名轮换频繁，此页可一眼看出谁换了域名）
 - 扩展海报源：往 `PROVIDERS` 列表追加函数即可（如 Bangumi/TMDB，网络可达时自动生效）
 
 **新增一个源**：在 `magent/sources/` 继承 `SearchSource`，实现 `search(query) -> list[SearchResult]`（约 40 行），在 `__init__.py` 的 `SOURCES` 注册即可，UI 下拉框与设置开关自动出现。

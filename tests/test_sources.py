@@ -7,7 +7,8 @@ import pytest
 from magent.sources.apibay import ApibaySource
 from magent.sources.base import SearchResult, extract_infohash, parse_size
 from magent.sources.btsow import BtsowSource, extract_domains
-from magent.sources.rotating import LaowangSource, parse_result_links
+from magent.sources.protected_sites import HeimaciliSource
+from magent.sources.rotating import parse_result_links
 
 APIBAY_ROWS = [
     {"name": "The.Wandering.Earth.2019.1080p.WEBRip", "info_hash": "E2FCE9CAF865FCF288284DCABC914021EE0DD23C",
@@ -87,7 +88,7 @@ def _rdata_html(urls):
 
 
 def test_rotating_flow():
-    s = LaowangSource()
+    s = HeimaciliSource()
     result_page = '<a href="/hash/1111111111111111111111111111111111111111">片子.mkv</a><span>1.2GB</span>'
     pages = {
         "challenge": _rdata_html(["https://bad.example/", "https://alt2.example/"]),
@@ -103,11 +104,11 @@ def test_rotating_flow():
         out = s.search("流浪地球")
     assert len(out) == 1
     assert out[0]["infohash"] == "1" * 40
-    assert out[0]["source"] == "laowang"
+    assert out[0]["source"] == "heimacili"
 
 
 def test_rotating_all_fail_returns_empty():
-    s = LaowangSource()
+    s = HeimaciliSource()
     with patch.object(s, "_http_get", side_effect=ConnectionError("down")):
         assert s.search("流浪地球") == []
 
@@ -208,7 +209,7 @@ def test_probe_states():
         ok, status, _ = s.probe()
     assert ok and "✅" in status
 
-    lw = LaowangSource()
+    lw = HeimaciliSource()
     with patch.object(lw, "_http_get", return_value='<meta name="rdata" content="x">'):
         ok, status, detail = lw.probe()
     assert ok and "JS挑战" in status and "无头" in detail

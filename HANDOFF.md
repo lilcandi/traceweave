@@ -84,7 +84,7 @@ magent/
 │   ├── base.py     # SearchSource 基类：_http_get/http_get_bytes（代理感知+重试）、probe()、search_more()
 │   ├── apibay.py   # TPB JSON API（**中文查询必须翻译**，无匹配时API退化返回最新列表）
 │   ├── zero_cili.py# 无极磁链（唯一国内可直连引擎，4镜像：0cili.org/.com/cili.uk/wuji.me）
-│   ├── rotating.py # 老王磁力/SkrBT（已下架！被CF+WAF拦；代码保留备用）
+│   ├── rotating.py # 共享基类 RotatingSiteSource + parse_result_links（被 protected_sites.py/btsow.py 依赖）；老王磁力/SkrBT 专属适配器已于 2026-12 删除
 │   └── btsow.py    # BTSOW（已下架！JS门禁）
 └── ui/
     ├── main_window.py   # 主窗口（搜索/结果树/预览面板/底部按钮/设置）
