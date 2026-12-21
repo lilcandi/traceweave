@@ -443,8 +443,15 @@ class MainWindow(QMainWindow):
         root = QVBoxLayout(central)
 
         bar = QHBoxLayout()
-        self.qedit = QLineEdit(placeholderText="输入关键词，多源并发搜索磁力链接…")
+        self.qedit = QLineEdit(placeholderText="输入关键词，广泛挖掘磁力 / 字幕 / 网页…")
         self.qedit.returnPressed.connect(self.do_search)
+        # v3 阶段1：资源类型切换（默认"全部"= 旧行为，字幕走统一 ResourceSource）
+        self.kind_box = QComboBox()
+        self.kind_box.setToolTip("选择要挖掘的资源类型")
+        for label, key in (("🌐 全部", "all"), ("🧲 磁力", "magnet"),
+                           ("📄 字幕", "subtitle")):
+            self.kind_box.addItem(label, key)
+        self.kind_box.setFixedWidth(90)
         hist_btn = QToolButton()
         hist_btn.setText("🕐 历史")
         hist_btn.setToolTip("搜索记录：点击任一条直接重新搜索")
@@ -478,6 +485,7 @@ class MainWindow(QMainWindow):
         btn.setObjectName("primaryBtn")
         btn.clicked.connect(self.do_search)
         bar.addWidget(self.qedit, 1)
+        bar.addWidget(self.kind_box)
         bar.addWidget(hist_btn)
         bar.addWidget(self.source_box)
         bar.addWidget(self.type_box)
@@ -684,6 +692,15 @@ class MainWindow(QMainWindow):
     # ---------- 搜索与结果操作 ----------
 
     def do_search(self) -> None:
+        # v3 阶段1：资源类型切换——字幕走已有的完整字幕对话框（零回归），
+        # 主表仍专注磁力；统一 ResourceSource 基础设施已就位，后续阶段再逐步
+        # 把非磁力结果接入同一结果区。
+        kind = self.kind_box.currentData() if hasattr(self, "kind_box") else "all"
+        if kind == "subtitle":
+            sel = self._selected()
+            seed = sel[0].get("name") if sel else ""
+            self.open_subs(seed_query=seed)
+            return
         q = self.qedit.text().strip()
         if q:
             self.storage.add_history(q)
@@ -1176,12 +1193,16 @@ class MainWindow(QMainWindow):
     def open_ed2k(self) -> None:
         Ed2kWindow(self).exec()
 
-    def open_subs(self) -> None:
+    def open_subs(self, seed_query: str = "") -> None:
         q = self.qedit.text().strip()
-        sel = self._selected()
-        if sel and sel[0].get("name"):
-            cleaned = thumbs.clean_title(sel[0]["name"])
+        if seed_query:
+            cleaned = thumbs.clean_title(seed_query)
             q = cleaned if len(cleaned) >= 3 else q
+        elif not q:
+            sel = self._selected()
+            if sel and sel[0].get("name"):
+                cleaned = thumbs.clean_title(sel[0]["name"])
+                q = cleaned if len(cleaned) >= 3 else q
         SubsDialog(q, self).exec()
 
     # ---------- 浏览器打开 / 主题切换 ----------
