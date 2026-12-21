@@ -30,6 +30,9 @@ _ALIVE_TTL_DEAD = 10.0   # 判死只缓存 10s，代理软件随后启动能快�
 proxy_fallback_active: str | None = None
 
 
+RUNTIME = {"headless": False, "auto_proxy": ""}
+
+
 def set_proxy(proxy: str) -> None:
     """设置全局网络代理（http://127.0.0.1:7890 等）；空串=直连。"""
     global _PROXY, proxy_fallback_active
@@ -91,6 +94,20 @@ def _is_timeout(e: Exception) -> bool:
 # 线程”里读取（见 main_window._call_bounded 的注释）。
 _net_err_local = threading.local()
 
+# 自动代理（need_proxy 源专用，避免污染全局代理配置）：
+# _web_search 在调用 need_proxy 源前，把 auto_proxy 写进线程本地变量；
+# _open() 在该线程内读取它作为默认代理。因为每个源调用都跑在 _call_bounded
+# 新建的独立线程里，线程本地变量天然隔离，不会串到直连源。
+_auto_proxy_local = threading.local()
+
+
+def _set_thread_auto_proxy(proxy: str) -> None:
+    _auto_proxy_local.proxy = proxy or ""
+
+
+def _get_thread_auto_proxy() -> str:
+    return getattr(_auto_proxy_local, "proxy", "")
+
 
 def reset_network_error_flag() -> None:
     """清空当前线程的“命中过网络层异常”标志位（调用方在发起单源请求前复位）。"""
@@ -129,6 +146,11 @@ def _open(req: urllib.request.Request, timeout: float, proxy: str | None = None)
             return _opener_for(p).open(req, timeout=timeout)
         proxy_fallback_active = p
         return _opener_for("").open(req, timeout=timeout)
+    # 全局未配置代理时，检查当前线程是否被标记为 need_proxy 源（自动探测到的代理）
+    auto = _get_thread_auto_proxy()
+    if auto and _proxy_ok(auto):
+        proxy_fallback_active = None
+        return _opener_for(auto).open(req, timeout=timeout)
     return _opener_for("").open(req, timeout=timeout)
 
 

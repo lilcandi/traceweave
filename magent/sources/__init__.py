@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .animegarden import AnimeGardenSource
+from .base import RUNTIME                     # 唯一真相源：headless + auto_proxy
 from .apibay import ApibaySource
 from .bitsearch import BitsearchSource
 from .btsow import BtsowSource
@@ -25,7 +26,6 @@ SOURCES = [
 LOCAL = "local"
 ALL = "all"
 
-RUNTIME = {"headless": False}
 
 
 def is_enabled(source, cfg: dict) -> bool:
@@ -43,7 +43,7 @@ def select(cfg: dict, key: str) -> list:
     if key == LOCAL:
         return []
     if key == ALL:
-        proxy = (cfg.get("proxy") or "").strip()
+        proxy = (cfg.get("proxy") or "").strip() or RUNTIME.get("auto_proxy", "")
         return [s for s in SOURCES if is_enabled(s, cfg)
                 and not (getattr(s, "need_proxy", False) and not proxy)]
     return [s for s in SOURCES if s.id == key]

@@ -30,6 +30,7 @@ from .. import config, downloader, health, magnet, sources, thumbs, theme
 from .. import headless as headless_mod
 from ..pipeline import Pipeline
 from ..sources.base import (
+    _set_thread_auto_proxy,
     pop_network_error_flag,
     reset_network_error_flag,
     set_proxy as set_network_proxy,
@@ -361,6 +362,15 @@ class MainWindow(QMainWindow):
         self.model.favs = self.storage.favorite_set()
         self._pipeline: Pipeline | None = None
         set_network_proxy(self.cfg.get("proxy", ""))
+        # 自动代理探测：用户没配代理时探测本机系统代理/常见端口，
+        # 只给 need_proxy=True 的源使用（见 _web_search/_health_task 的线程注入）
+        sources.RUNTIME["auto_proxy"] = ""
+        if not (self.cfg.get("proxy") or "").strip():
+            try:
+                from ..proxy_detect import detect_proxy
+                sources.RUNTIME["auto_proxy"] = detect_proxy()
+            except Exception:
+                pass
         sources.RUNTIME["headless"] = bool(self.cfg.get("use_headless"))
         self._search_token = 0
         self._prev_token = 0
@@ -704,11 +714,14 @@ class MainWindow(QMainWindow):
         web = sources.select(self.cfg, key) if q else []
         self._pending = len(web)
         # S-2：统计因未配代理而被排除出"全部源"默认聚合的源——零探测成本，
-        # 只是把已知的静态事实（哪些源需要代理）在搜索后的状态栏讲清楚
+        # 只是把已知的静态事实（哪些源需要代理）在搜索后的状态栏讲清楚。
+        # 注意：如果启动时自动探测到了本机代理，这些源实际上是参与搜索的，
+        # 就不该再提示"未参与"。
         proxy_cfg = (self.cfg.get("proxy") or "").strip()
+        auto_proxy = sources.RUNTIME.get("auto_proxy", "")
         self._proxy_excluded = (
             [s.name for s in sources.SOURCES
-             if key == sources.ALL and not proxy_cfg
+             if key == sources.ALL and not proxy_cfg and not auto_proxy
              and sources.is_enabled(s, self.cfg)
              and getattr(s, "need_proxy", False)]
             if q else []
@@ -761,6 +774,9 @@ class MainWindow(QMainWindow):
         t0 = time.monotonic()
         timeout = float(self.cfg.get("web_timeout", 12))
         net_err_holder: dict = {}
+        # 自动代理：need_proxy 源在自己线程里注入探测到的代理，直连源不注入
+        if getattr(src, "need_proxy", False) and not (self.cfg.get("proxy") or "").strip():
+            _set_thread_auto_proxy(sources.RUNTIME.get("auto_proxy", ""))
         try:
             results = _call_bounded(lambda: src.search(query, timeout=timeout),
                                     self._budget_for(src, timeout), net_err_holder)
@@ -1076,6 +1092,8 @@ class MainWindow(QMainWindow):
         if time.monotonic() < self._src_cooldown.get(src.id, 0.0):
             self.more_done.emit(token, src.id, [], "")  # 冷却中，直接跳过
             return
+        if getattr(src, "need_proxy", False) and not (self.cfg.get("proxy") or "").strip():
+            _set_thread_auto_proxy(sources.RUNTIME.get("auto_proxy", ""))
         try:
             timeout = float(self.cfg.get("web_timeout", 12))
             results = _call_bounded(
@@ -1223,8 +1241,11 @@ class MainWindow(QMainWindow):
         # 有 search_budget 声明的慢源给 12s，其余仍 5s 快速探测。
         slow = float(getattr(src, "search_budget", 0.0) or 0.0) > 0
         timeout = 12.0 if slow else 5.0
-        state, detail = health.check_source(
-            src, proxy=self.cfg.get("proxy", ""), timeout=timeout)
+        proxy = (self.cfg.get("proxy") or "").strip()
+        # 自动代理：健康检查也要反映 need_proxy 源走探测代理后的真实可用性
+        if getattr(src, "need_proxy", False) and not proxy:
+            proxy = sources.RUNTIME.get("auto_proxy", "")
+        state, detail = health.check_source(src, proxy=proxy, timeout=timeout)
         self.health_done.emit(token, src.id, state, detail)
 
     def _set_chip(self, sid: str, state: str, tooltip: str) -> None:
