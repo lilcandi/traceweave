@@ -72,6 +72,8 @@ _QT_BASE = {
     "saveGeometry", "restoreGeometry",
     "reject", "beginResetModel", "endResetModel", "setEnabled", "setToolTip",
     "setChecked", "setText", "show", "close", "setStyleSheet", "setLayout",
+    # QGraphicsView 常用方法（graph_dialog）
+    "setRenderHint", "setDragMode", "setBackgroundBrush", "scale",
 }
 
 

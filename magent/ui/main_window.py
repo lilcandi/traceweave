@@ -316,6 +316,17 @@ class SettingsDialog(QDialog):
         self.dark_cb.setChecked(bool(cfg.get("dark_theme", True)))
         ui_form.addRow("界面主题", self.dark_cb)
         ui_form.addRow("怀旧选项", self.maid_greeting_cb)
+        self.ai_endpoint_edit = QLineEdit(
+            cfg.get("ai_endpoint", ""),
+            placeholderText="留空=关闭 AI 摘要；如 http://localhost:11434（Ollama）")
+        self.ai_model_edit = QLineEdit(cfg.get("ai_model", ""),
+                                        placeholderText="模型名，如 qwen2.5 或 gpt-4o-mini")
+        self.ai_key_edit = QLineEdit(cfg.get("ai_key", ""),
+                                     placeholderText="API Key（本地模型可留空）")
+        self.ai_key_edit.setEchoMode(QLineEdit.Password)
+        ui_form.addRow("AI 摘要端点", self.ai_endpoint_edit)
+        ui_form.addRow("AI 模型", self.ai_model_edit)
+        ui_form.addRow("AI Key", self.ai_key_edit)
         tabs.addTab(ui_tab, "界面与行为")
 
         # ---------- 下载（v2.0 内置下载器） ----------
@@ -577,6 +588,8 @@ class MainWindow(QMainWindow):
                           ("📖 网页阅读器…", self.open_reader),
                           ("🕐 搜索时间线…", self.open_timeline),
                           ("📚 资源库规则…", self.open_rules),
+                          ("🕸 关联图谱…", self.open_graph),
+                          ("🤖 AI 摘要…", self.ai_summarize),
                           ("📄 导出报告…", self.export_report),
                           (None, None),
                           ("导入磁力文件…", self.import_file),
@@ -1273,6 +1286,34 @@ class MainWindow(QMainWindow):
         from .rules_dialog import RulesDialog
         RulesDialog(self).exec()
 
+    def open_graph(self) -> None:
+        """v3 阶段5：当前结果集的关联图谱。"""
+        if not self.model.rows:
+            self.status.setText("先搜索出一批结果，再打开关联图谱")
+            return
+        from .graph_dialog import GraphDialog
+        GraphDialog(list(self.model.rows), self.qedit.text().strip(), self).exec()
+
+    def ai_summarize(self) -> None:
+        """v3 阶段5：对当前结果集做可选 AI 摘要（需在设置里配置端点）。"""
+        from .. import ai_summary
+        if not ai_summary.is_configured(self.cfg):
+            self.status.setText("AI 摘要未启用：请在设置 → 界面与行为 里填写 AI 端点")
+            return
+        if not self.model.rows:
+            self.status.setText("没有可摘要的结果")
+            return
+        names = "\n".join((r.get("name") or r.get("infohash", ""))
+                          for r in self.model.rows[:40])
+        self.status.setText("AI 摘要生成中…")
+        self._pool.submit(self._ai_task, names)
+
+    def _ai_task(self, text: str) -> None:
+        from .. import ai_summary
+        summary = ai_summary.summarize(text, self.cfg)
+        self.status_done.emit(bool(summary),
+                             summary or "AI 摘要失败或端点未响应（不影响其它功能）")
+
     def export_report(self) -> None:
         """v3 P0：导出当前结果为 Markdown 报告（含查询与来源信息）。"""
         if not self.model.rows:
@@ -1797,6 +1838,9 @@ class MainWindow(QMainWindow):
                 "bep51_sampling": dlg.bep51_cb.isChecked(),
                 "dark_theme": dlg.dark_cb.isChecked(),
                 "maid_greeting": dlg.maid_greeting_cb.isChecked(),
+                "ai_endpoint": dlg.ai_endpoint_edit.text().strip(),
+                "ai_model": dlg.ai_model_edit.text().strip(),
+                "ai_key": dlg.ai_key_edit.text().strip(),
                 "use_headless": dlg.headless_cb.isChecked(),
                 "health_check_on_startup": dlg.health_start_cb.isChecked(),
                 "proxy": dlg.proxy_edit.text().strip(),
