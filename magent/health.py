@@ -64,26 +64,33 @@ def proxy_alive(proxy: str, timeout: float = 1.5) -> bool:
 
 
 def check_source(src: SearchSource, proxy: str = "",
-                 timeout: float = 7.0) -> tuple[str, str]:
+                 timeout: float = 7.0, prefer_proxy: bool = False) -> tuple[str, str]:
     """判定单个源的连通性 → (状态, 详情)。
 
-    先试直连；直连不通且有**可用**代理时再试代理，据此区分"绿/黄/红"。
+    默认先试直连；直连不通且有**可用**代理时再试代理，据此区分"绿/黄/红"。
+    prefer_proxy=True（已知 need_proxy 的源）：直接走代理探测，不白等直连超时。
     用显式 proxy 参数探测，不改全局代理（不干扰正在进行的搜索）。
     代理端口未监听时不再逐个源空试，直接给出"代理未运行"的原因。
     """
-    ok, status, detail = src.probe(timeout, proxy="")
-    if ok:
-        return STATE_OK, f"{status} 直连 {detail}"
+    p = (proxy or "").strip()
+    if not prefer_proxy:
+        ok, status, detail = src.probe(timeout, proxy="")
+        if ok:
+            return STATE_OK, f"{status} 直连 {detail}"
+    else:
+        detail = "已知需代理，跳过直连探测"
+        if not p:
+            return STATE_FAIL, f"需代理但未配置代理"
     direct_err = detail
 
-    p = (proxy or "").strip()
     if not p:
         return STATE_FAIL, f"直连失败: {direct_err}（未配置代理）"
     if not proxy_alive(p):
         return STATE_FAIL, f"直连失败: {direct_err}｜代理未运行（{p} 端口未监听）"
     ok2, status2, detail2 = src.probe(timeout, proxy=p)
     if ok2:
-        return STATE_PROXY, f"{status2} 需代理 {detail2}（直连失败: {direct_err}）"
+        note = "" if prefer_proxy else f"（直连失败: {direct_err}）"
+        return STATE_PROXY, f"{status2} 需代理 {detail2}{note}"
     return STATE_FAIL, f"直连与代理均失败（代理 {p} 已运行）"
 
 

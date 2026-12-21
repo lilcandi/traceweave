@@ -1242,10 +1242,12 @@ class MainWindow(QMainWindow):
         slow = float(getattr(src, "search_budget", 0.0) or 0.0) > 0
         timeout = 12.0 if slow else 5.0
         proxy = (self.cfg.get("proxy") or "").strip()
-        # 自动代理：健康检查也要反映 need_proxy 源走探测代理后的真实可用性
-        if getattr(src, "need_proxy", False) and not proxy:
+        # 自动代理：已知 need_proxy 的源直接走代理探测，不白等直连超时
+        prefer_proxy = bool(getattr(src, "need_proxy", False))
+        if prefer_proxy and not proxy:
             proxy = sources.RUNTIME.get("auto_proxy", "")
-        state, detail = health.check_source(src, proxy=proxy, timeout=timeout)
+        state, detail = health.check_source(
+            src, proxy=proxy, timeout=timeout, prefer_proxy=prefer_proxy)
         self.health_done.emit(token, src.id, state, detail)
 
     def _set_chip(self, sid: str, state: str, tooltip: str) -> None:
