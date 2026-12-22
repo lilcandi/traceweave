@@ -17,7 +17,9 @@ _TOKEN = re.compile(r"[a-z0-9]{2,}")
 
 
 def _relevant(name: str, tokens: list[str]) -> bool:
-    return all(t in name.lower() for t in tokens) if tokens else True
+    # 无有效英文 token 时绝不放行——EZTV 的 search= 参数无效，返回的是
+    # 最新剧集流；放行等于把无关内容混入搜索结果（实测中文词导致满屏美剧）
+    return bool(tokens) and all(t in name.lower() for t in tokens)
 
 
 def parse_rows(data, tokens: list[str]) -> list[SearchResult]:
@@ -66,7 +68,18 @@ class EztvSource(SearchSource):
             return self._http_get(url, timeout)
 
     def _fetch(self, query: str, page: int, timeout: float) -> list:
-        tokens = _TOKEN.findall(query.lower())
+        # EZTV 只索引英文剧集标题；中文先走翻译桥，翻译失败就返回空，
+        # 绝不把"最新剧集流"当作中文查询的结果（会造成满屏无关内容）。
+        q = query.strip()
+        if any("\u4e00" <= ch <= "\u9fff" for ch in q):
+            try:
+                from .. import zh2en
+                q = zh2en.translate_zh2en(q, timeout=min(5.0, timeout)) or ""
+            except Exception:
+                q = ""
+        tokens = _TOKEN.findall(q.lower())
+        if not tokens:
+            return []
         url = _API + "?" + urllib.parse.urlencode({"limit": 50, "page": page})
         try:
             data = json.loads(self._get(url, timeout))

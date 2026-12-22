@@ -92,9 +92,29 @@ def test_eztv_parse_local_filter():
         {"hash": "C" * 40, "title": "Sister Wives S03", "size_bytes": "2000",
          "seeds": 3, "date_released_unix": 1600000001},
     ]}
-    rows_all = parse_ez(data, [])
-    assert len(rows_all) == 2
+    rows_all = parse_ez(data, [])   # 空 token 不再放行（防无关结果）
+    assert len(rows_all) == 0
     rows_filtered = parse_ez(data, ["walking", "dead"])
     assert len(rows_filtered) == 1
     assert rows_filtered[0]["infohash"] == "b" * 40
     assert rows_filtered[0]["total_size"] == 1000
+
+
+def test_eztv_chinese_query_returns_no_unrelated_results(monkeypatch):
+    """EZTV 的 search= 参数无效；中文查询不应把最新剧集流当结果返回。"""
+    import sys
+    from magent.sources import eztv
+
+    def _no_translate(*a, **k):
+        return ""
+    monkeypatch.setattr(sys.modules["magent.zh2en"], "translate_zh2en",
+                        _no_translate, raising=False)
+    # 翻译失败 → 无英文 token → 直接返回空，不发起网络请求
+    assert eztv.EztvSource().search("大师抄底", timeout=5) == []
+
+
+def test_eztv_relevance_requires_tokens():
+    from magent.sources.eztv import _relevant
+    assert _relevant("The Vampire Lestat S01E07", []) is False  # 空 token 绝不放行
+    assert _relevant("The Vampire Lestat S01E07", ["vampire"]) is True
+    assert _relevant("The Vampire Lestat S01E07", ["ubuntu"]) is False
