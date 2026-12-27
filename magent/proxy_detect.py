@@ -37,7 +37,7 @@ def _windows_system_proxy() -> str:
         if not enabled or not server:
             return ""
         text = str(server).strip()
-        # 形如 "socks=127.0.0.1:10808" 或 "http=127.0.0.1:7890;https=..."
+        # 形如 "socks=127.0.0.1:1080" 或 "http=127.0.0.1:7890;https=..."
         if "=" in text:
             for part in text.split(";"):
                 if "=" in part:

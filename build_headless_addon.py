@@ -7,7 +7,7 @@ MagnetSearch.exe 同级目录即可——magent.headless._ensure_addon_on_path()
 运行时会自动把它插进 sys.path。
 
 用法（Windows，Python 不在 PATH，用完整路径）：
-    C:\Users\candi\AppData\Local\Programs\Python\Python312\python.exe build_headless_addon.py
+    python build_headless_addon.py
 
 产物：
     dist/headless_addon/                   —— 解压目标文件夹本体（调试用）
